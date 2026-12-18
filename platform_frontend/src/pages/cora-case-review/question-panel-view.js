@@ -33,12 +33,37 @@ function isAnswered(answer) {
 }
 
 /**
+ * The first element under `root` whose attribute `name` reads `value`.
+ * Compared as a string rather than spliced into a selector, so a Question
+ * Group or Category name carrying quotes or brackets still matches.
+ *
+ * @param {ParentNode} root
+ * @param {string} selector
+ * @param {string} name
+ * @param {string} value
+ * @returns {Element | null}
+ */
+function findByAttribute(root, selector, name, value) {
+  for (const element of root.querySelectorAll(selector)) {
+    if (element.getAttribute(name) === value) return element;
+  }
+  return null;
+}
+
+/**
  * The Questions view owns its memo cache. Every applicable Question Group
  * is composed into one scrolling list (grouped by category/Question Group), and
  * a sticky **Question Group progress** side panel tracks answered/total per
  * group as the review is completed — clicking a group jumps to it. Each card is
  * cached on the inputs that can change its rendered subtree. `clear()` is called
  * by the route's unmount hook.
+ *
+ * When any question declares a **Category**, each Category is a disclosure:
+ * its heading is a toggle carrying the Category's answered/total, and a
+ * collapsed Category keeps its cards mounted but hidden, so a Case Type with a
+ * very long bank can be folded down to the parts still being worked on. Which
+ * Categories are collapsed is the caller's state, never the view's: it reads
+ * `collapsedCategories` and reports a change through `onCollapseCategories`.
  */
 export function createQuestionPanelView() {
   const memo = createMemo();
@@ -52,8 +77,10 @@ export function createQuestionPanelView() {
    *   heading: string,
    *   questionGroups?: Record<string, import('../../sharepoint-client.js').QuestionGroupConfig>,
    *   allowBulkOutcome?: boolean,
+   *   collapsedCategories?: Record<string, boolean>,
    *   onAnswer: (questionId: string, value: string|string[]) => void,
    *   onGroupOutcome: (questionGroup: string, value: string) => void,
+   *   onCollapseCategories?: (categories: string[], collapsed: boolean) => void,
    * }} props
    */
   function view(props) {
@@ -65,8 +92,10 @@ export function createQuestionPanelView() {
       heading,
       questionGroups,
       allowBulkOutcome,
+      collapsedCategories = {},
       onAnswer,
       onGroupOutcome,
+      onCollapseCategories = () => {},
     } = props;
 
     const applicableIds = new Set(questions.map((question) => question.id));
@@ -80,12 +109,25 @@ export function createQuestionPanelView() {
     // heading is a scroll anchor the progress side panel jumps to. Cards are
     // memoised on [answer, access] so an unchanged catalogue reuses nodes.
     const hasCategories = questions.some((question) => question.category);
-    /** @type {Map<string, HTMLElement>} */
-    const groupAnchors = new Map();
-    /** @type {HTMLElement | null} */
-    let firstUnanswered = null;
+    /**
+     * One run of consecutive questions sharing a Category. A Category is
+     * normally one run, but nothing forbids a bank interleaving them, so the
+     * collapse state is keyed by name and every run of that name follows it.
+     *
+     * @type {{ category: string, children: Node[] }[]}
+     */
+    const runs = [];
+    /** @type {Map<string, { answered: number, total: number }>} */
+    const categoryProgress = new Map();
+    /**
+     * The Category a Question Group first appears under, so a jump from the
+     * rail knows which Category to open before it scrolls.
+     *
+     * @type {Map<string, string>}
+     */
+    const categoryOfGroup = new Map();
     /** @type {Node[]} */
-    const listChildren = [];
+    const flatChildren = [];
     /** @type {string | null} */
     let prevCategory = null;
     /** @type {string | null} */
@@ -94,13 +136,16 @@ export function createQuestionPanelView() {
     for (const question of questions) {
       const category = question.category || 'General';
       const group = questionGroupOf(question);
+      if (!categoryOfGroup.has(group)) categoryOfGroup.set(group, category);
 
       if (hasCategories && category !== prevCategory) {
-        listChildren.push(
-          h('h3', { className: 'cora-question-category-heading' }, category)
-        );
+        runs.push({ category, children: [] });
         prevGroup = null;
       }
+      const target = hasCategories
+        ? runs[runs.length - 1].children
+        : flatChildren;
+
       if (group !== prevGroup || category !== prevCategory) {
         // `questions` is already the applicable set, so an opted-in group whose
         // Outcome Questions are all hidden right now offers no control rather
@@ -111,32 +156,89 @@ export function createQuestionPanelView() {
           (questionGroups?.[group]?.allowBulkOutcome ?? allowBulkOutcome) ===
             true &&
           targets.length > 0;
-        const anchor = h(
-          'div',
-          { className: 'cora-question-group-heading', 'data-qgroup': group },
-          h('h4', {}, group),
-          offerOutcome
-            ? GroupOutcomeControl({
-                questionGroup: group,
-                options: reviewerResponseOptions(targets[0]),
-                value: groupOutcomeValue(targets, answers),
-                onGroupOutcome,
-              })
-            : null
+        target.push(
+          h(
+            'div',
+            { className: 'cora-question-group-heading', 'data-qgroup': group },
+            h('h4', {}, group),
+            offerOutcome
+              ? GroupOutcomeControl({
+                  questionGroup: group,
+                  options: reviewerResponseOptions(targets[0]),
+                  value: groupOutcomeValue(targets, answers),
+                  onGroupOutcome,
+                })
+              : null
+          )
         );
-        groupAnchors.set(group, anchor);
-        listChildren.push(anchor);
       }
       prevCategory = category;
       prevGroup = group;
 
       const answer = answers[question.id];
-      const card = memo(question.id, [answer, access], () =>
-        questionCardView({ question, answer, access, onAnswer })
+      const tally = categoryProgress.get(category) ?? {
+        answered: 0,
+        total: 0,
+      };
+      tally.total += 1;
+      if (isAnswered(answer)) tally.answered += 1;
+      categoryProgress.set(category, tally);
+
+      target.push(
+        memo(question.id, [answer, access], () =>
+          questionCardView({ question, answer, access, onAnswer })
+        )
       );
-      if (!firstUnanswered && !isAnswered(answer)) firstUnanswered = card;
-      listChildren.push(card);
     }
+
+    const categories = [...categoryProgress.keys()];
+    /** @param {string} category */
+    const isCollapsed = (category) =>
+      hasCategories && collapsedCategories[category] === true;
+
+    /**
+     * Open `category` if it is collapsed, then scroll `target` into view. A
+     * collapsed Category's body is hidden, and a hidden element does not
+     * scroll, so the scroll waits for the frame after the store has committed
+     * the expanded tree. Opening patches the body in place, so `target` is
+     * still the mounted node when the frame comes.
+     *
+     * @param {Element | null} target
+     * @param {string | null | undefined} category
+     */
+    const reveal = (target, category) => {
+      if (!target) return;
+      const scroll = () =>
+        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      if (category != null && isCollapsed(category)) {
+        onCollapseCategories([category], false);
+        requestAnimationFrame(scroll);
+        return;
+      }
+      scroll();
+    };
+
+    /** @type {Node[]} */
+    const listChildren = hasCategories
+      ? [
+          categoryToolbar({
+            categories,
+            collapsedCount: categories.filter(isCollapsed).length,
+            onCollapseCategories,
+          }),
+          ...runs.map((run, index) =>
+            categoryBlock({
+              ...run,
+              index,
+              collapsed: isCollapsed(run.category),
+              progress: /** @type {{ answered: number, total: number }} */ (
+                categoryProgress.get(run.category)
+              ),
+              onCollapseCategories,
+            })
+          ),
+        ]
+      : flatChildren;
 
     return h(
       'section',
@@ -148,15 +250,35 @@ export function createQuestionPanelView() {
         { className: 'cora-group-progress', 'aria-label': 'Question Groups' },
         ...GroupProgress({
           groups: progress,
-          onGroupJump: (group) =>
-            groupAnchors
-              .get(group)
-              ?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
-          onJumpUnanswered: () =>
-            firstUnanswered?.scrollIntoView({
-              behavior: 'smooth',
-              block: 'start',
-            }),
+          // Both jumps look their target up in the live panel the click came
+          // from. A node this render built is not necessarily the node in the
+          // document: render() patches what is already mounted and discards
+          // the fresh copy, so a kept reference scrolls nothing.
+          onGroupJump: (group, origin) => {
+            const panel = origin.closest('.cora-question-panel');
+            reveal(
+              panel &&
+                findByAttribute(
+                  panel,
+                  '.cora-question-group-heading',
+                  'data-qgroup',
+                  group
+                ),
+              categoryOfGroup.get(group)
+            );
+          },
+          onJumpUnanswered: (origin) => {
+            const card =
+              origin
+                .closest('.cora-question-panel')
+                ?.querySelector('[data-unanswered="true"]') ?? null;
+            reveal(
+              card,
+              card
+                ?.closest('.cora-question-category')
+                ?.getAttribute('data-category')
+            );
+          },
         })
       )
     );
@@ -169,6 +291,110 @@ export function createQuestionPanelView() {
       return memo.size;
     },
   };
+}
+
+/**
+ * "Expand all" / "Collapse all" over every Category in the list. Each button
+ * is disabled when there is nothing left for it to do, so the pair also says
+ * at a glance whether anything is folded away.
+ *
+ * @param {{
+ *   categories: string[],
+ *   collapsedCount: number,
+ *   onCollapseCategories: (categories: string[], collapsed: boolean) => void,
+ * }} props
+ * @returns {HTMLElement}
+ */
+function categoryToolbar({ categories, collapsedCount, onCollapseCategories }) {
+  return h(
+    'div',
+    { className: 'cora-question-category-toolbar' },
+    h(
+      'button',
+      {
+        type: 'button',
+        className: 'cora-question-category-all',
+        disabled: collapsedCount === 0,
+        onclick: () => onCollapseCategories(categories, false),
+      },
+      'Expand all'
+    ),
+    h(
+      'button',
+      {
+        type: 'button',
+        className: 'cora-question-category-all',
+        disabled: collapsedCount === categories.length,
+        onclick: () => onCollapseCategories(categories, true),
+      },
+      'Collapse all'
+    )
+  );
+}
+
+/**
+ * One Category: a heading whose button discloses the Category's Question
+ * Groups and cards. Collapsing hides the body rather than dropping it, so the
+ * memoised cards stay mounted — focus, scroll and the unanswered markers the
+ * rail jumps by all survive a fold.
+ *
+ * @param {{
+ *   category: string,
+ *   children: Node[],
+ *   index: number,
+ *   collapsed: boolean,
+ *   progress: { answered: number, total: number },
+ *   onCollapseCategories: (categories: string[], collapsed: boolean) => void,
+ * }} props
+ * @returns {HTMLElement}
+ */
+function categoryBlock({
+  category,
+  children,
+  index,
+  collapsed,
+  progress,
+  onCollapseCategories,
+}) {
+  const bodyId = `cora-question-category-${index}`;
+  const complete = progress.total > 0 && progress.answered === progress.total;
+  return h(
+    'div',
+    { className: 'cora-question-category', 'data-category': category },
+    h(
+      'h3',
+      { className: 'cora-question-category-heading' },
+      h(
+        'button',
+        {
+          type: 'button',
+          className: 'cora-question-category-toggle',
+          'aria-expanded': collapsed ? 'false' : 'true',
+          'aria-controls': bodyId,
+          onclick: () => onCollapseCategories([category], !collapsed),
+        },
+        h('span', { className: 'cora-question-category-name' }, category),
+        h(
+          'span',
+          {
+            className: complete
+              ? 'cora-question-category-count complete'
+              : 'cora-question-category-count',
+          },
+          `${progress.answered}/${progress.total} answered`
+        )
+      )
+    ),
+    h(
+      'div',
+      {
+        className: 'cora-question-category-body',
+        id: bodyId,
+        hidden: collapsed,
+      },
+      ...children
+    )
+  );
 }
 
 /**
