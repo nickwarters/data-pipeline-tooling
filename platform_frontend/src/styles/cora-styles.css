@@ -1183,14 +1183,115 @@
 /* ── Question list ───────────────────────────────────────────────────────── */
 
 /* Two-level grouping headings: a `category` (top, presentation-only)
-   heading above its nested Question Group headings. */
+   heading above its nested Question Group headings. The heading wraps a
+   disclosure button, so a long bank can be folded a Category at a time. */
 .cora-question-category-heading {
   margin: var(--cora-space-5) 0 var(--cora-space-2);
-  padding-bottom: var(--cora-space-1);
   border-bottom: 2px solid var(--cora-color-border);
   font-size: var(--cora-font-size-lg, 1.125rem);
   text-transform: uppercase;
   letter-spacing: 0.04em;
+}
+
+/* A folded Category's heading closes up to the next one, so a run of folded
+   Categories reads as a compact list rather than spaced-out section breaks. */
+.cora-question-category:has(> .cora-question-category-body[hidden])
+  .cora-question-category-heading {
+  margin-top: var(--cora-space-2);
+}
+
+[data-cora-root] .cora-question-category-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--cora-space-2);
+  width: 100%;
+  margin: 0;
+  padding: var(--cora-space-1) var(--cora-space-1) var(--cora-space-1) 0;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  text-align: left;
+  color: var(--cora-color-on-surface);
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  cursor: pointer;
+}
+
+[data-cora-root] .cora-question-category-toggle:hover {
+  background: var(--cora-color-surface-2);
+  color: var(--cora-color-on-surface);
+}
+
+[data-cora-root] .cora-question-category-toggle:focus-visible {
+  outline: var(--cora-focus-outline);
+  outline-offset: calc(-1 * var(--cora-focus-offset));
+  box-shadow: none;
+}
+
+/* Disclosure triangle: points right when collapsed, down when expanded — the
+   same mark the Issue Capture Groups use. */
+[data-cora-root] .cora-question-category-toggle::before {
+  content: '';
+  flex: 0 0 auto;
+  width: 0;
+  height: 0;
+  margin: 0 var(--cora-space-1);
+  border-left: 6px solid currentColor;
+  border-top: 5px solid transparent;
+  border-bottom: 5px solid transparent;
+  transition: transform var(--cora-duration-fast) var(--cora-easing-standard);
+}
+
+[data-cora-root] .cora-question-category-toggle[aria-expanded='true']::before {
+  transform: rotate(90deg);
+}
+
+.cora-question-category-name {
+  flex: 1 1 auto;
+}
+
+/* The Category's answered/total: what a Reviewer needs to see to decide
+   whether a folded Category can stay folded. */
+.cora-question-category-count {
+  flex: 0 0 auto;
+  font-size: var(--cora-font-size-sm);
+  font-weight: var(--cora-font-weight-medium);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--cora-color-text-muted);
+}
+
+.cora-question-category-count.complete {
+  color: var(--cora-color-success);
+}
+
+.cora-question-category-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--cora-space-2);
+}
+
+[data-cora-root] .cora-question-category-all {
+  padding: var(--cora-space-1) var(--cora-space-2);
+  font: inherit;
+  font-size: var(--cora-font-size-sm);
+  color: var(--cora-color-accent);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+
+[data-cora-root] .cora-question-category-all:hover:not(:disabled) {
+  text-decoration: underline;
+  background: transparent;
+}
+
+[data-cora-root] .cora-question-category-all:disabled {
+  color: var(--cora-color-text-muted);
+  cursor: default;
+  opacity: 0.6;
 }
 
 .cora-question-group-heading {

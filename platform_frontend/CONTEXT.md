@@ -185,7 +185,7 @@ The inner of the two grouping levels on a **Question Definition** (`questionGrou
 _Avoid_: Section (reserved for the role-gated tab areas), Category (now the level above)
 
 **Category**:
-The top, presentation-only grouping level on a **Question Definition** (`category`, #390). Displayed to **Reviewers** under whatever name the **Case Type** gives it (e.g. "COGG Section") as a heading above its nested **Question Groups** on the Review tab, and repeated on the **Summary** tab — over the pass/fail counts, and as the top line of each rolled-up **Issue** and **Remediation** entry, above the **Question Group** line those cards already carry. Never touches applicability or the **Outcome**. Optional.
+The top, presentation-only grouping level on a **Question Definition** (`category`, #390). Displayed to **Reviewers** under whatever name the **Case Type** gives it (e.g. "COGG Section") as a heading above its nested **Question Groups** on the Review tab — where each Category is a disclosure a **Reviewer** can collapse (with its answered/total beside it, and Expand all / Collapse all over the list), so a Case Type with a very long bank can be folded down to the part being worked on; the fold is view state only, never persisted, and a fresh load opens every Category — and repeated on the **Summary** tab — over the pass/fail counts, and as the top line of each rolled-up **Issue** and **Remediation** entry, above the **Question Group** line those cards already carry. Never touches applicability or the **Outcome**. Optional.
 _Avoid_: COGG Section (a per-Case-Type display label, not a code/domain term), Section
 
 **General Question**:
