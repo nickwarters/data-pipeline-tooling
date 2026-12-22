@@ -14,6 +14,8 @@ Within each **Case Type** module, **question applicability** is expressed as a d
 
 `showWhen` belongs to the per-Case-Type Question Bank artifact because applicability is part of that Case Type's catalogue. A stable Question Definition ID may be reused, but each bank owns its complete definition and applicability wiring; there is no runtime join to a shared Question Definitions list. The schema starts minimal — `{questionId: {in: [...] | equals: ... | answered: true}}` plus `$and` / `$or` — and grows by extension only when a real case demands it. Resist evolving it into a Turing-complete DSL.
 
+Every key of a condition object must hold. Question ids, `$and` and `$or` in one object are ANDed together, and only the elements inside an `$or` array are alternatives. (_Amended December 2026:_ the evaluator used to stop at the first combinator and ignore the keys beside it, and `npm run verify` refused that shape. Live banks had been authored that way and read as a conjunction, so the evaluator now gives them that meaning and the refusal is gone.)
+
 The framework rejects Case Types whose `showWhen` graph contains cycles at load time (loud error, refuse to mount). Questions without `showWhen` are always applicable.
 
 The outcome function is typed via an `OutcomeFn` JSDoc typedef and receives `(answers, caseDetails)`. It returns a verdict + summary. Shared helpers live under `/case-types/shared/` to keep individual Case Type modules focused.
