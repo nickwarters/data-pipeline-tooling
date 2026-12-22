@@ -259,12 +259,16 @@ is the right-hand side of the correct catch-up — discovered artifacts minus
 artifacts already successfully processed; the watermark form remains the
 older idiom for the common case where nothing arrives late.
 
-Neither method is backed by an index: the repository has zero indexes today,
-the hotter `step_address`/`pipeline` read keys are unindexed too, and the
-write path is a shared-drive SQLite file that inserts row-by-row under an
-exclusive lock with WAL unavailable — a real cost for an index to add. The
-existing `registry_migrations` ledger keeps that cheap to revisit: an index
-added later is DDL applied once, with no on-disk format change.
+Neither method is backed by an index; each reads the whole table. The one read
+that is indexed is `latest_success` for a pipeline address, because every
+declared upstream asks it once per run: unindexed, a downstream with four
+upstreams read the entire history four times, over the share, before starting.
+The index (`idx_run_records_run_summary`) is **partial**, covering only the
+`step = 'run'` summaries, and that is deliberate — the write path is a
+shared-drive SQLite file with an exclusive lock and WAL unavailable, and one
+entry per run adds nothing measurable to an ingest where one entry per step
+roughly tripled it at 600,000 records. A `latest_success` for a *step* address
+is therefore still a scan.
 
 The runner adds one domain-level opt-in step before a handler executes:
 `freshness`. It is emitted for a downstream Pipeline that declares an upstream
@@ -374,5 +378,8 @@ returns the names it added. A database written before `committed`, `step_address
 `logical_run_id`, `profile` or `data_locations` existed therefore keeps ingesting, and its older
 rows read back with those fields empty. `tools.orchestration`'s decision store
 uses the same helper over its own separate declaration — shared machinery, two
-distinct contracts.
+distinct contracts. The run-summary index is built the same way, on the first
+open of a file that lacks it. That one open reads the whole table and takes the
+write lock, so on a large registry make it a quiet moment (`python -m cli
+status` is enough) rather than the middle of a busy schedule.
 
