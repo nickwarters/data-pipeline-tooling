@@ -532,7 +532,7 @@ test('checkCaseTypes accepts the boolean form of showInSummary', async () => {
   assert.deepEqual(failures, [], joined(failures));
 });
 
-test('checkCaseTypes fails a showWhen node whose siblings the evaluator ignores', async () => {
+test('checkCaseTypes accepts a showWhen node holding a combinator beside other keys', async () => {
   const failures = await checkCaseTypes({
     caseTypes: [
       demoEntry(
@@ -564,12 +564,43 @@ test('checkCaseTypes fails a showWhen node whose siblings the evaluator ignores'
     ],
   });
 
+  assert.deepEqual(failures, [], joined(failures));
+});
+
+test('checkCaseTypes checks the keys sitting beside a showWhen combinator', async () => {
+  const failures = await checkCaseTypes({
+    caseTypes: [
+      demoEntry(
+        demoConfig({
+          questions: [
+            { id: 'q-1', text: 'One', responseType: 'yes-no-na' },
+            {
+              id: 'q-2',
+              text: 'Two',
+              responseType: 'yes-no-na',
+              showWhen: {
+                $or: [{ 'q-1': { equals: 'Yes' } }],
+                'q-missing': { equals: 'Yes' },
+              },
+            },
+            {
+              id: 'q-3',
+              text: 'Three',
+              responseType: 'yes-no-na',
+              showWhen: {
+                $or: [{ 'q-1': { equals: 'Yes' } }],
+                'q-2': { equals: 'Yess' },
+              },
+            },
+          ],
+        })
+      ),
+    ],
+  });
+
   assert.equal(failures.length, 2, joined(failures));
-  assert.match(joined(failures), /q-3/);
-  assert.match(joined(failures), /q-4/);
-  for (const failure of failures) {
-    assert.match(failure.message, /ignores everything beside it/);
-  }
+  assert.match(joined(failures), /q-missing/);
+  assert.match(joined(failures), /Yess/);
 });
 
 test('checkCaseTypes names the question when a showWhen combinator is not an array', async () => {
@@ -1533,21 +1564,6 @@ test('checkCaptureGroups fails a malformed capture showWhen node', async () => {
   ]);
   assert.equal(notACondition.length, 1);
   assert.match(notACondition[0].message, /origin/);
-
-  const ignoredSibling = await captureFailures([
-    { key: 'origin', label: 'Origin', type: 'text' },
-    {
-      key: 'detail',
-      label: 'Detail',
-      type: 'text',
-      showWhen: {
-        origin: { answered: true },
-        $or: [{ origin: { equals: 'Sales' } }],
-      },
-    },
-  ]);
-  assert.equal(ignoredSibling.length, 1);
-  assert.match(ignoredSibling[0].message, /detail/);
 });
 
 test('checkCaptureGroups accepts a well-formed intra-group showWhen', async () => {
@@ -1558,6 +1574,15 @@ test('checkCaptureGroups accepts a well-formed intra-group showWhen', async () =
       label: 'Detail',
       type: 'text',
       showWhen: { $and: [{ origin: { equals: 'Sales' } }] },
+    },
+    {
+      key: 'followUp',
+      label: 'Follow-up',
+      type: 'text',
+      showWhen: {
+        detail: { answered: true },
+        $or: [{ origin: { equals: 'Sales' } }],
+      },
     },
   ]);
   assert.deepEqual(failures, [], joined(failures));

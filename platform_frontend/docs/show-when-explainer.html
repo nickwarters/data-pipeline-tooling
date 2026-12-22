@@ -885,7 +885,8 @@
           <p class="concept-desc">
             Logical combinators. Each element of the array is itself a full
             condition — <code>evalCondition()</code> recurses, so combinators
-            nest to any depth.
+            nest to any depth. Every key in one object must hold, so a question
+            ID beside an <code>$or</code> is ANDed with it.
           </p>
           <div class="concept-api">
             <span class="kw">showWhen</span>: { <span class="fn">$and</span>: [
@@ -1138,14 +1139,13 @@
       }
 
       function evalCondition(cond, answers) {
-        if ('$and' in cond)
-          return cond.$and.every((c) => evalCondition(c, answers));
-        if ('$or' in cond)
-          return cond.$or.some((c) => evalCondition(c, answers));
-        for (const [qId, op] of Object.entries(cond)) {
-          if (!evalOp(op, answers[qId])) return false;
-        }
-        return true;
+        return Object.entries(cond).every(([key, value]) => {
+          if (key === '$and')
+            return value.every((c) => evalCondition(c, answers));
+          if (key === '$or')
+            return value.some((c) => evalCondition(c, answers));
+          return evalOp(value, answers[key]);
+        });
       }
 
       function evaluate(catalogue, answers) {
@@ -1344,29 +1344,29 @@
         function evalConditionTrace(cond, ans, trace, depth) {
           depth = depth || 0;
           var pad = '  '.repeat(depth);
-          if ('$and' in cond) {
-            trace.push(pad + '$and: every child must pass');
-            return cond.$and.every(function (c) {
-              return evalConditionTrace(c, ans, trace, depth + 1);
-            });
-          }
-          if ('$or' in cond) {
-            trace.push(pad + '$or: any child passes');
-            return cond.$or.some(function (c) {
-              return evalConditionTrace(c, ans, trace, depth + 1);
-            });
-          }
-          for (var qId in cond) {
-            var op = cond[qId];
+          return Object.keys(cond).every(function (key) {
+            if (key === '$and') {
+              trace.push(pad + '$and: every child must pass');
+              return cond.$and.every(function (c) {
+                return evalConditionTrace(c, ans, trace, depth + 1);
+              });
+            }
+            if (key === '$or') {
+              trace.push(pad + '$or: any child passes');
+              return cond.$or.some(function (c) {
+                return evalConditionTrace(c, ans, trace, depth + 1);
+              });
+            }
+            var op = cond[key];
             var actual =
-              ans[qId] && ans[qId].value ? ans[qId].value : '(unanswered)';
+              ans[key] && ans[key].value ? ans[key].value : '(unanswered)';
             var opName = Object.keys(op)[0];
             var opVal = JSON.stringify(op[opName]);
-            var result = evalOp(op, ans[qId]);
+            var result = evalOp(op, ans[key]);
             trace.push(
               pad +
                 'evalOp(' +
-                qId +
+                key +
                 ' ' +
                 opName +
                 ' ' +
@@ -1377,9 +1377,8 @@
                 '" → ' +
                 result
             );
-            if (!result) return false;
-          }
-          return true;
+            return result;
+          });
         }
 
         function drawEdge() {
@@ -1449,16 +1448,16 @@
           '}' /* 14 */,
           '' /* 15 */,
           'function evalCondition(cond, answers) {' /* 16 */,
-          "  if ('$and' in cond)" /* 17 */,
-          '    return cond.$and.every(c => evalCondition(c, answers));' /* 18 */,
-          "  if ('$or'  in cond)" /* 19 */,
-          '    return cond.$or.some(c  => evalCondition(c, answers));' /* 20 */,
-          '' /* 21 */,
-          '  // leaf: { questionId: { operator } }' /* 22 */,
-          '  for (const [qId, op] of Object.entries(cond)) {' /* 23 */,
-          '    if (!evalOp(op, answers[qId])) return false;' /* 24 */,
-          '  }' /* 25 */,
-          '  return true;' /* 26 */,
+          '  // every key must hold, combinators included' /* 17 */,
+          '  return Object.entries(cond).every(([key, value]) => {' /* 18 */,
+          "    if (key === '$and')" /* 19 */,
+          '      return value.every(c => evalCondition(c, answers));' /* 20 */,
+          "    if (key === '$or')" /* 21 */,
+          '      return value.some(c => evalCondition(c, answers));' /* 22 */,
+          '' /* 23 */,
+          '    // leaf: { questionId: { operator } }' /* 24 */,
+          '    return evalOp(value, answers[key]);' /* 25 */,
+          '  });' /* 26 */,
           '}' /* 27 */,
           '' /* 28 */,
           'function evalOp(op, answer) {' /* 29 */,
@@ -1515,8 +1514,8 @@
           },
           {
             title: '⑤ Inside evalCondition — not $and / not $or → leaf',
-            desc: 'cond is { "q-needs": { equals: "Yes" } }. Neither $and nor $or is in cond, so we drop to the leaf branch: iterate the entries.',
-            hl: [16, 17, 19, 23],
+            desc: 'cond is { "q-needs": { equals: "Yes" } }. Every key must hold, so we iterate the entries. This key is neither $and nor $or, so it takes the leaf branch.',
+            hl: [16, 18, 19, 21, 25],
             current: 2,
             applicable: ['q-welcome', 'q-needs'],
             stack: 'evaluate() → evalCondition()',
@@ -1524,7 +1523,7 @@
           {
             title: '⑥ Loop entry → evalOp("q-needs", { equals: "Yes" })',
             desc: 'qId = "q-needs", op = { equals: "Yes" }. We call evalOp(op, answers["q-needs"]).',
-            hl: [23, 24, 29],
+            hl: [18, 25, 29],
             current: 2,
             applicable: ['q-welcome', 'q-needs'],
             stack: 'evaluate() → evalCondition() → evalOp()',
@@ -1540,8 +1539,8 @@
           },
           {
             title: '⑧ Back in evalCondition — leaf loop finishes → return true',
-            desc: 'evalOp returned true, so the !evalOp(...) guard does not short-circuit. The loop has only one entry, so we fall through to return true.',
-            hl: [23, 24, 26],
+            desc: 'evalOp returned true, so every() does not short-circuit. There is only one entry, so every() returns true.',
+            hl: [18, 25, 26],
             current: 2,
             applicable: ['q-welcome', 'q-needs'],
             stack: 'evaluate() → evalCondition()',
