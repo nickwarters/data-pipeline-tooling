@@ -78,6 +78,11 @@ The single most important thing to check on a change touching either:
   change over that.
 - **Is a gold rebuild's column set changing?** That is a migration too. So is a
   quarantine reject table's.
+- **Is a new table loaded with `AppendOnly`?** Its migration needs an index on
+  the declared key columns. Leaving it out breaks nothing and changes no row;
+  the feed simply gets slower with every load. Add the feed to
+  `tests/integration/test_append_only_keys_are_indexed.py`, which reads the plan
+  of the statements a real run issues.
 - **Is a new feed heading for a real environment?** Nothing checks that a
   deployed subject has a `migrations/<subject>/` directory — a feed without one
   does not fail, it quietly keeps creating its tables. `scaffold` renders the

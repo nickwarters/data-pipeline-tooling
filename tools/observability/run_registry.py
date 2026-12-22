@@ -68,6 +68,16 @@ _CREATE_INGEST_PROGRESS = """
     )
 """
 
+# Serves ``latest_success``, which every declared upstream asks once per run and
+# would otherwise answer by reading the whole history. Partial on purpose: one
+# entry per run rather than per step, so ingesting a run's records costs no more.
+# The query must spell ``step = 'run'`` as a literal for SQLite to use it.
+_CREATE_RUN_SUMMARY_INDEX = """
+    CREATE INDEX IF NOT EXISTS idx_run_records_run_summary
+    ON run_records (step_address, status, timestamp)
+    WHERE step = 'run'
+"""
+
 # The step address of a record that predates the column: derived from the
 # pipeline and step it already carries.
 _BACKFILL_STEP_ADDRESS = """
@@ -142,6 +152,10 @@ class RunRegistry:
         the backfill is instead gated on a ledger row written in the *same*
         transaction — until that row exists the work is considered outstanding,
         and a file that still has rows awaiting an address gets them.
+
+        The run-summary index needs no ledger row: it is one atomic statement,
+        and its presence in the file is the record that it was built. It comes
+        last because a legacy file only gains the column it covers above.
         """
         con.execute(_CREATE_RUN_RECORDS)
         con.execute(_CREATE_INGEST_PROGRESS)
@@ -155,6 +169,7 @@ class RunRegistry:
                 con.execute(_BACKFILL_STEP_ADDRESS)
             _mark_migration_applied(con, _STEP_ADDRESS_BACKFILL)
             con.commit()
+        con.execute(_CREATE_RUN_SUMMARY_INDEX)
 
     def ingest(self, log_path: str | os.PathLike[str]) -> int:
         """Load a RunLog JSONL file into the store; return the count of new records.

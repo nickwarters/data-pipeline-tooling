@@ -19,6 +19,8 @@ from framework.io.writers import SqliteTruncateReloadWriter
 from framework.run import RunAddress
 from framework.run.builder import Pipeline
 from framework.run.run_context import RunContext
+from tests._query_plans import explaining_connect
+from tools.observability import run_registry
 from tools.observability.run_log import RunLog
 from tools.observability.run_registry import RunRegistry
 
@@ -1184,3 +1186,24 @@ def test_an_already_migrated_db_is_not_rescanned_to_open_it(tmp_path):
 
     RunRegistry(db_path).query_runs()
     assert _stored_addresses(db_path)["read"] is None
+
+
+@pytest.mark.parametrize("existing", [False, True], ids=["new file", "legacy file"])
+def test_an_upstream_lookup_does_not_scan_the_run_history(
+    tmp_path, monkeypatch, existing
+):
+    # One lookup runs per declared upstream, so a scan here is paid several times
+    # over by every downstream run, and grows with every run ever recorded. A
+    # registry already on the share has to gain the index too.
+    db_path = tmp_path / "registry.db"
+    if existing:
+        _legacy_db(db_path)
+    planned = []
+    monkeypatch.setattr(run_registry, "connect", explaining_connect(planned))
+
+    RunRegistry(db_path).latest_success("cases/ingest")
+
+    (lookup,) = [p for p in planned if "ORDER BY timestamp DESC" in p.sql]
+    # A single step: found by index, and already in order, so nothing is sorted.
+    assert len(lookup.steps) == 1
+    assert lookup.steps[0].startswith("SEARCH run_records USING INDEX")
