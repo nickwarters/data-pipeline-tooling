@@ -13,8 +13,10 @@
  * @typedef {import('../services/permissions.js').Capabilities} Capabilities
  */
 
-import { evaluateSectionsAccess } from '../sections/registry.js';
-import { resolveRoles } from '../services/section-access.js';
+import {
+  evaluateSectionsAccess,
+  resolveRoles,
+} from '../services/section-access.js';
 import {
   canCompleteCase,
   canEditIssues,

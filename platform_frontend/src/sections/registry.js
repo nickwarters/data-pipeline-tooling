@@ -13,12 +13,7 @@
 
 /**
  * @typedef {import('./contract.js').SectionPlugin} SectionPlugin
- * @typedef {import('../services/section-access.js').Mode} Mode
- * @typedef {import('../services/section-access.js').Role} Role
- * @typedef {import('../sharepoint-client.js').CaseRow} CaseRow
  * @typedef {import('../sharepoint-client.js').CaseTypeConfig} CaseTypeConfig
- * @typedef {import('../sharepoint-client.js').QuestionDefinition} QuestionDefinition
- * @typedef {import('../services/permissions.js').Capabilities} Capabilities
  */
 
 /** @type {Map<string, SectionPlugin>} */
@@ -112,40 +107,6 @@ export function getSectionPlugin(id) {
 export function getSectionPlugins() {
   assertConfigured();
   return Array.from(registry.values());
-}
-
-/**
- * Evaluate access for all registered section plugins.
- *
- * @param {object} params
- * @param {CaseRow} params.caseRow
- * @param {Role[]} params.roles
- * @param {Capabilities} [params.capabilities]
- * @param {CaseTypeConfig} [params.config]
- * @param {QuestionDefinition[]} [params.catalogue]
- * @returns {Record<string, Mode>}
- */
-export function evaluateSectionsAccess({
-  caseRow,
-  roles,
-  capabilities = /** @type {Capabilities} */ ({}),
-  config = /** @type {any} */ ({}),
-  catalogue = [],
-}) {
-  /** @type {Record<string, Mode>} */
-  const access = {};
-  for (const plugin of getSectionPlugins()) {
-    const sectionConfig = sectionConfigFor(config, plugin.id);
-    access[plugin.id] = plugin.evaluateAccess({
-      caseRow,
-      roles,
-      capabilities,
-      sectionConfig,
-      catalogue,
-      config,
-    });
-  }
-  return access;
 }
 
 /**

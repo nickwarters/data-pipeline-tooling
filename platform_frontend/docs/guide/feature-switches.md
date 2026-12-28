@@ -59,6 +59,11 @@ dashboard surfaces are removed rather than left to render a permanent zero.
 
 Five call sites read the constant. Nothing else does, and nothing else should.
 
+The Case page asks `evaluateAccess()` about every Section, through
+`evaluateSectionsAccess()` in the same file. Nothing should ask a Section plugin
+for its access directly: that skips this gate and the Case Type `sections`
+allow-list.
+
 | File                                       | Gate                                             | Effect when off                                                                                                           |
 | ------------------------------------------ | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
 | `src/services/section-access.js`           | `evaluateAccess()`, ahead of the `MATRIX` lookup | The **Appeal** and **Appeal Review** tabs resolve `hidden` for every role on every Case, so neither tab nor panel appears |
