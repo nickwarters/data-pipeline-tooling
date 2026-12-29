@@ -47,10 +47,10 @@ import datetime as dt
 import json
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from functools import partial
 from pathlib import Path
-from typing import Mapping, Protocol, Sequence
+from typing import Callable, Mapping, Protocol, Sequence
 
 import pandas as pd
 
@@ -63,7 +63,7 @@ from framework.core import (
     Writer,
     format_failure,
 )
-from framework.io import AppendOnly, DatasetReader
+from framework.io import AppendOnly, DatasetReader, UpsertStrategy
 from framework.run import (
     RunContext,
     enforce,
@@ -83,18 +83,20 @@ from framework.transform import (
     SchemaValueRulePartitioner,
     Stamp,
 )
+from shared.account_names import to_bare_account, to_domain
 from tools.environments import known_environments, resolve_base_dir
-from tools.integrations.sharepoint_checkpoint import (
-    SharePointCheckpointStore,
-    SharePointSource,
-)
 from tools.integrations.sharepoint_rest import (
-    ModifiedWindow,
     SharePointFeedError,
     SharePointListClient,
     SharePointModifiedReader,
+    SharePointSource,
 )
 from tools.medallion import medallion
+from tools.source_checkpoint import (
+    InstantWindow,
+    SourceCheckpointStore,
+    instant_window,
+)
 from tools.store import StoreRegistry
 
 from .gold import publish_gold
@@ -102,6 +104,7 @@ from .schema import (
     CASE_LISTS,
     DETAIL_ID_VARS,
     FEED_NAME,
+    PERSON_TABLE,
     PERSON_VALUE_KIND,
     TEXT_VALUE_KIND,
     UNSUPPORTED_CAPTURE_VALUE_KIND,
@@ -114,6 +117,7 @@ from .schema import (
     CaseVersion,
     ConversationMessageRow,
     GeneralAnswerRow,
+    PersonRow,
 )
 
 # Pipelines this feed depends on being fresh before it runs. A source feed has
@@ -121,26 +125,29 @@ from .schema import (
 UPSTREAMS = ()
 
 # The five Person columns, expanded so each answers with the claims login rather
-# than the numeric id it otherwise returns, and the sub-field of each the read
-# asks for. Only the Responsible Party's display name is selected: it is the one
-# of the five a view names a person by, and the rest are matched, never shown.
+# than the numeric id it otherwise returns, and the sub-fields of each the read
+# asks for. The Case row keeps the login, reduced to the bare account; the
+# display name and email ride along so the ``person`` table can record them.
 #
 # Notification tested that premise and it held. Deciding who to notify means
 # matching the author of a Conversation Message against these columns, which
 # looks like it needs every display name landed -- but the fix belongs at the
 # source, not here: a Message carries ``author.loginName`` (see the Message
 # shape in ``platform_frontend``), so the match is login-to-login against the
-# ``Name`` sub-field already selected -- which is the *claims* spelling, so the
-# consumer normalises both sides before matching. Matching on display names would be the
+# ``Name`` sub-field, which silver reduces to the same bare spelling the Message
+# carries. Matching on display names would be the
 # wrong repair anyway -- they are neither unique nor stable, and the pair most
 # likely to collide is a Responsible Party and their own Manager.
-PERSON_SUBFIELDS = {
-    "AssignedReviewer": ("Name",),
-    "ResponsibleParty": ("Name", "Title"),
-    "AssignedReviewerManager": ("Name",),
-    "ResponsiblePartyManager": ("Name",),
-    "VoidedBy": ("Name",),
-}
+PERSON_SUBFIELDS = dict.fromkeys(
+    (
+        "AssignedReviewer",
+        "ResponsibleParty",
+        "AssignedReviewerManager",
+        "ResponsiblePartyManager",
+        "VoidedBy",
+    ),
+    ("Name", "Title", "EMail"),
+)
 EXPAND_FIELDS = tuple(PERSON_SUBFIELDS)
 
 # What is asked of the list. The ``*`` is load-bearing: naming a person's
@@ -166,11 +173,18 @@ RAW_FEED_COLUMNS = (
     "CaseType",
     "Status",
     "AssignedReviewer/Name",
+    "AssignedReviewer/Title",
+    "AssignedReviewer/EMail",
     "AssignedAt",
     "ResponsibleParty/Name",
     "ResponsibleParty/Title",
+    "ResponsibleParty/EMail",
     "AssignedReviewerManager/Name",
+    "AssignedReviewerManager/Title",
+    "AssignedReviewerManager/EMail",
     "ResponsiblePartyManager/Name",
+    "ResponsiblePartyManager/Title",
+    "ResponsiblePartyManager/EMail",
     "DueDate",
     "CompletedAt",
     "ReportableAt",
@@ -188,6 +202,8 @@ RAW_FEED_COLUMNS = (
     "VoidReason",
     "VoidReasonNote",
     "VoidedBy/Name",
+    "VoidedBy/Title",
+    "VoidedBy/EMail",
     "Outcome",
     "OutcomeAtCompletion",
     "HadRemediation",
@@ -236,8 +252,50 @@ def snake_case(name: str) -> str:
     return "_".join(word.lower() for word in _WORDS.findall(name.replace("/", "_")))
 
 
-# Source name -> canonical name, for every column raw stores.
-RENAME = {column: snake_case(column) for column in RAW_FEED_COLUMNS}
+# Source name -> canonical name, for every column raw stores. ``EMail`` is the
+# list's own spelling, which the mechanical rule alone would split to ``e_mail``.
+RENAME = {
+    column: snake_case(column.replace("/EMail", "/Email"))
+    for column in RAW_FEED_COLUMNS
+}
+
+# The Person columns' logins, by their silver names.
+PERSON_NAME_COLUMNS = tuple(RENAME[f"{person}/Name"] for person in PERSON_SUBFIELDS)
+
+# The person sub-fields raw lands only so the ``person`` table can record them:
+# silver's Case row keeps the account and nothing else about a person (bar the
+# Responsible Party's display name, which it has always carried).
+SIGHTING_ONLY_COLUMNS = tuple(
+    RENAME[f"{person}/{subfield}"]
+    for person, subfields in PERSON_SUBFIELDS.items()
+    for subfield in subfields
+    if RENAME[f"{person}/{subfield}"] not in {f.name for f in fields(CaseVersion)}
+)
+
+
+def _bare_or_none(login: object) -> str | None:
+    """``to_bare_account`` with nobody spelled as a null rather than ``""``."""
+    if not isinstance(login, str):
+        return None
+    return to_bare_account(login) or None
+
+
+def bare_person_names(dataset: Dataset) -> Dataset:
+    """Reduce each Person column's claims login to its lower-cased bare account.
+
+    ``i:0#.w|CONTOSO\\A.Khan`` becomes ``a.khan``: the spelling the platform's
+    JSON, the Staff Hierarchy and every other person column in this feed use,
+    so the Case row joins to them directly. The domain is not lost -- raw keeps
+    the login, and the ``person`` table records the domain beside the account.
+    """
+    frame = dataset.to_pandas()
+    for column in PERSON_NAME_COLUMNS:
+        frame[column] = pd.Series(
+            [_bare_or_none(login) for login in frame[column]],
+            index=frame.index,
+            dtype="object",
+        )
+    return Dataset.from_pandas(frame)
 
 
 @dataclass(frozen=True)
@@ -254,7 +312,7 @@ class ListPoll:
     """
 
     case_list: CaseList
-    window: ModifiedWindow
+    window: InstantWindow
     ingestion_batch_id: str
     raw_rows: int
     silver_rows: int
@@ -408,7 +466,8 @@ def to_silver(
     case_list: CaseList,
     reject_writer: Writer | None = None,
 ) -> Dataset:
-    """One list's raw -> silver: rename, settle the Case Type, enforce the schema.
+    """One list's raw -> silver: rename, settle the Case Type, reduce each person
+    to their bare account, enforce the schema.
 
     The list's own ``CaseType`` cell is nullable and hand-editable, and gold
     keys a Case on it, so silver replaces it with the Case Type declared for the
@@ -422,6 +481,10 @@ def to_silver(
     data = transform(Rename(RENAME), data, name=f"{at}:rename")
     data = transform(
         Stamp("case_type", case_list.case_type), data, name=f"{at}:case-type"
+    )
+    data = transform(bare_person_names, data, name=f"{at}:bare-accounts")
+    data = transform(
+        DropColumns(list(SIGHTING_ONLY_COLUMNS)), data, name=f"{at}:drop-sightings"
     )
     data = enforce(CaseVersion, data, reject_writer=reject_writer, name=at)
     return write(writer, data, name=f"{at}:write")
@@ -829,6 +892,188 @@ _DETAIL_TABLES = (
 )
 
 
+# --- person ----------------------------------------------------------------
+
+_PERSON_DETAILS = ("domain", "display_name", "email")
+_PERSON_COLUMNS = ("account", *_PERSON_DETAILS, "first_seen_at", "last_seen_at")
+
+
+def _json(cell: object) -> object:
+    """A blob's parsed value, or ``None`` for an absent or malformed one.
+
+    Leniency here is not where a malformed blob goes unnoticed: the Detail
+    Table that explodes the same blob in the same poll raises on it.
+    """
+    if not isinstance(cell, str):
+        return None
+    try:
+        return json.loads(cell)
+    except ValueError:
+        return None
+
+
+def _people_named_in(row: Mapping[str, object]):
+    """Every ``(login, domain, display_name, email)`` one raw observation names,
+    the Person columns first and then the JSON blobs, in that precedence. A
+    source that records no domain of its own yields ``None`` for it."""
+    for person in PERSON_SUBFIELDS:
+        yield (
+            row.get(f"{person}/Name"),
+            None,
+            row.get(f"{person}/Title"),
+            row.get(f"{person}/EMail"),
+        )
+
+    answers = _json(row.get("Answers"))
+    for answer in answers.values() if isinstance(answers, dict) else ():
+        capture = answer.get("capture") if isinstance(answer, dict) else None
+        for value in capture.values() if isinstance(capture, dict) else ():
+            if isinstance(value, dict):
+                yield (
+                    value.get("loginName"),
+                    value.get("domain"),
+                    value.get("displayName"),
+                    value.get("email"),
+                )
+
+    conversation = _json(row.get("Conversation"))
+    for message in conversation if isinstance(conversation, list) else ():
+        author = message.get("author") if isinstance(message, dict) else None
+        if isinstance(author, dict):
+            yield author.get("loginName"), None, author.get("displayName"), None
+
+    appeals = _json(row.get("Appeals"))
+    for appeal in appeals if isinstance(appeals, list) else ():
+        if isinstance(appeal, dict):
+            yield appeal.get("appellant"), None, None, None
+            resolution = appeal.get("resolution")
+            if isinstance(resolution, dict):
+                yield resolution.get("resolver"), None, None, None
+
+    amended = _json(row.get("AmendedOutcome"))
+    if isinstance(amended, dict):
+        yield amended.get("amendedBy"), None, None, None
+
+
+def _text(value: object, fold: Callable[[str], str] = str) -> str | None:
+    """Trimmed, folded text, or ``None`` for anything blank or not text."""
+    text = value.strip() if isinstance(value, str) else ""
+    return fold(text) if text else None
+
+
+def _instants(values: pd.Series) -> pd.Series:
+    return pd.to_datetime(values, utc=True, format="ISO8601")
+
+
+def latest_per_person(frame: pd.DataFrame) -> pd.DataFrame:
+    """One row per account: each detail the **latest one any row gave**, and
+    the earliest ``first_seen_at`` and latest ``last_seen_at``.
+
+    Rows are ordered by ``last_seen_at`` -- not by the order they arrived in --
+    so an old version polled late cannot overwrite what a newer one said, and a
+    row without an email (a Conversation author carries none) never blanks the
+    one already known.
+    """
+    frame = frame.assign(
+        first_seen_at=_instants(frame["first_seen_at"]),
+        last_seen_at=_instants(frame["last_seen_at"]),
+    ).sort_values("last_seen_at", kind="stable")
+    people = frame.groupby("account", sort=True)
+    latest = (
+        people[list(_PERSON_DETAILS)]
+        .last()
+        .join(people["first_seen_at"].min())
+        .join(people["last_seen_at"].max())
+    )
+    return latest.reset_index().reindex(columns=list(_PERSON_COLUMNS))
+
+
+def people_seen(dataset: Dataset) -> Dataset:
+    """Everyone a raw batch names, one row per account, in user details only.
+
+    Within one observation the first source to give a detail wins: the Person
+    columns come first because the expand reads them live from the directory,
+    while the JSON blobs hold snapshots from when they were written. Across
+    observations, the latest wins. The domain is upper-cased and the email
+    lower-cased, so two sightings of one person spell them alike.
+    """
+    rows = []
+    for observation in dataset.to_pandas().to_dict("records"):
+        people: dict[str, dict[str, str | None]] = {}
+        for login, domain, display, email in _people_named_in(observation):
+            account = _bare_or_none(login)
+            if account is None:
+                continue
+            seen = people.setdefault(account, dict.fromkeys(_PERSON_DETAILS))
+            # A claims login carries its own domain; a bare one needs the
+            # source to have recorded it beside the login.
+            for key, value in (
+                ("domain", _text(domain or to_domain(login), str.upper)),
+                ("display_name", _text(display)),
+                ("email", _text(email, str.lower)),
+            ):
+                if seen[key] is None:
+                    seen[key] = value
+        at = observation["source_modified_at"]
+        for account, details in people.items():
+            rows.append(
+                {
+                    "account": account,
+                    **details,
+                    "first_seen_at": at,
+                    "last_seen_at": at,
+                }
+            )
+    return Dataset.from_pandas(
+        latest_per_person(pd.DataFrame(rows, columns=list(_PERSON_COLUMNS)))
+    )
+
+
+def merge_known(known: Dataset, seen: Dataset) -> Dataset:
+    """This batch's people folded into what the table already holds for them.
+
+    Returns only the people this batch named, each row whole, so an upsert on
+    ``account`` can replace it without losing a detail the batch did not
+    carry. A known row sorts before a batch row seen at the same instant.
+    """
+    batch = seen.to_pandas()
+    held = known.to_pandas().reindex(columns=list(_PERSON_COLUMNS))
+    held = held[held["account"].isin(batch["account"])]
+    return Dataset.from_pandas(latest_per_person(pd.concat([held, batch])))
+
+
+def to_silver_person(
+    reader: Reader,
+    known: Reader,
+    writer: Writer,
+    case_list: CaseList,
+    reject_writer: Writer,
+) -> Dataset:
+    """Insert or update one row per person this list's raw batch names.
+
+    Reads the **raw** batch rather than silver, because silver's Case row has
+    already reduced each Person column to the bare account and dropped the
+    display name and email that came with it. ``known`` is the table as it
+    stands; the batch's people are merged into it and upserted on ``account``.
+    No value rule can fire on ``PersonRow`` today; quarantine stays wired
+    anyway, as ``to_silver_general_answer`` explains.
+    """
+    at = f"silver:{case_list.case_type}:{PERSON_TABLE}"
+    data = read(reader, name=f"{at}:read")
+    data = transform(people_seen, data, name=f"{at}:people-seen")
+    held = read(known, name=f"{at}:read-known")
+    data = transform(partial(merge_known, held), data, name=f"{at}:merge-known")
+    data = enforce(PersonRow, data, reject_writer=reject_writer, name=at)
+    return write(writer, data, name=f"{at}:write")
+
+
+def _known_people(store) -> Reader:
+    """The person table as it stands, or nothing where a dry run has none yet."""
+    if store.columns_of(PERSON_TABLE).columns() is None:
+        return DatasetReader(Dataset.from_pandas(pd.DataFrame(columns=_PERSON_COLUMNS)))
+    return store.reader(PERSON_TABLE)
+
+
 def run(
     context: RunContext,
     *,
@@ -843,7 +1088,7 @@ def run(
     """
     client = _resolve_client(client)
     med = medallion(StoreRegistry(context.base_dir), FEED_NAME)
-    checkpoints = SharePointCheckpointStore(context.base_dir)
+    checkpoints = SourceCheckpointStore(context.base_dir)
     # The list evaluates the window's predicate, so the list's clock bounds it; a
     # skewed local one would silently widen or narrow every window. Read once, so
     # every list's window ends at the same instant.
@@ -852,9 +1097,12 @@ def run(
     polls = []
     for case_list in case_lists:
         source = SharePointSource(case_list.site, case_list.list_id)
-        watermark = checkpoints.committed_watermark(source)
-        window = checkpoints.window(
-            source, server_now=server_now, overlap=OVERLAP, safety_lag=SAFETY_LAG
+        committed = checkpoints.watermark(source.key)
+        window = instant_window(
+            committed,
+            source_now=server_now,
+            overlap=OVERLAP,
+            safety_lag=SAFETY_LAG,
         )
         if window is None:
             continue
@@ -862,7 +1110,7 @@ def run(
         # a failed window fetches the same batch and mints the same id.
         batch_id = (
             f"{case_list.list_id}:"
-            f"{watermark.isoformat() if watermark else 'first-load'}"
+            f"{committed.isoformat() if committed else 'first-load'}"
         )
 
         batch = to_raw(
@@ -887,8 +1135,16 @@ def run(
             med.silver.quarantine_writer("case_version"),
         )
 
+        people = to_silver_person(
+            DatasetReader(batch),
+            _known_people(med.silver),
+            med.silver.writer(PERSON_TABLE, UpsertStrategy("account")),
+            case_list,
+            med.silver.quarantine_writer(PERSON_TABLE),
+        )
+
         # Detail builders consume the settled silver batch, not raw.
-        detail_rows: dict[str, int] = {}
+        detail_rows: dict[str, int] = {PERSON_TABLE: len(people)}
         for table, to_silver_detail, key_columns in _DETAIL_TABLES:
             detail_rows[table] = len(
                 to_silver_detail(
@@ -914,7 +1170,7 @@ def run(
 
     # Gold is rebuilt from the whole accumulated history of every list, not from
     # the batches: a Case whose latest version arrived three polls ago is still
-    # current. Every window shares an end -- ``window()`` derives it as
+    # current. Every window shares an end -- ``instant_window`` derives it as
     # ``server_now - safety_lag``, independently of the source -- so any poll's
     # end is the instant this run publishes as of.
     publish_gold(med, as_of=polls[0].window.end)
@@ -925,9 +1181,9 @@ def run(
     if not context.dry_run:
         for poll in polls:
             checkpoints.commit(
-                SharePointSource(poll.case_list.site, poll.case_list.list_id),
-                window_end=poll.window.end,
-                ingestion_batch_id=poll.ingestion_batch_id,
+                SharePointSource(poll.case_list.site, poll.case_list.list_id).key,
+                poll.window.end,
+                batch_id=poll.ingestion_batch_id,
                 pipeline_run_id=context.pipeline_run_id,
             )
 

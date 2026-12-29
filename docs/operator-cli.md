@@ -33,12 +33,12 @@ The medallion row is followed by the three run-metadata paths:
 | `<base>/_registry/runs.db` | the queryable run registry those logs are ingested into |
 | `<base>/_orchestration/runs.db` | the scheduled-work decision log |
 | `<base>/deliverables/<destination>/…` | the local deliverable outbox, owned by `tools.deliverables` |
-| `<base>/_checkpoints/sharepoint.db` | source control state, owned by `tools.integrations.sharepoint_checkpoint` |
+| `<base>/_checkpoints/sources.db` | source control state, one watermark per polled source, owned by `tools.source_checkpoint` |
 
 The three run-metadata rows are owned by `RunStore`; the deliverable row is
 owned by `tools.deliverables`; and the source **control state** row is owned by
-`SharePointCheckpointStore`
-([adding-a-feed.md](adding-a-feed.md#sharepointcheckpointstorebase_dir--where-the-polling-got-to)).
+`SourceCheckpointStore`
+([adding-a-feed.md](adding-a-feed.md#sourcecheckpointstorebase_dir--where-the-polling-got-to)).
 
 `status` / `runs` / `log` read from there. `orchestrate`
 also writes `<base>/_orchestration/runs.db`, a separate SQLite decision log for
@@ -239,14 +239,18 @@ supports `python -m pipelines.reviewer_activity.pipeline --publish-only`.
 
 ```sh
 python -m cli orchestrate [--base-dir DIR] [--env ENV] --app MODULE \
-    [--run-date YYYY-MM-DD] [--once | --loop] [--poll-seconds N] \
-    [--calendar FILE]
+    [--run-date YYYY-MM-DD] [--once | --loop | --plan] [--force] \
+    [--poll-seconds N] [--calendar FILE]
 ```
 
 Runs the configured `PipelineSet`s for the given run date. `--once` performs one
-due-work pass and is the default when neither mode is named. `--loop` keeps
+due-work pass and is the default when no mode is named. `--loop` keeps
 polling the same run date until work due that day has settled or the idle poll
-limit is reached.
+limit is reached. `--plan` runs nothing: it prints what a pass would do for the
+run date (see [the plan preview](#orchestration-plan-preview--orchestrate---plan)).
+`--force` re-runs items that already succeeded on the run date and do not
+declare `allow_multiple_runs=True` (see [once per run date](#once-per-run-date--allow_multiple_runs)),
+in any of the three modes.
 
 A `--app` that names a module which cannot be imported, or which exposes no
 `build_pipeline_sets()`, is a configuration error: it exits non-zero with the
@@ -341,6 +345,8 @@ Repeated `--once` passes on the same day are safe — the schedule gates the *da
 and a polling feed's watermark gates the *data*. That, and why the feed cannot
 yet reach a tenant, are in
 [sharepoint-rest-ingest.md](sharepoint-rest-ingest.md#2-the-daily-command).
+The three polling feeds declare `allow_multiple_runs=True` so each pass runs
+them; every other item runs once per run date (below).
 
 A scheduled item's `pipelines/<name>` path lines up one-to-one with a pipeline
 package on disk, and its run-history label is that path's **leaf name** — the
@@ -477,6 +483,43 @@ a time on the run date only — there is no next-day deadline, so `00:30` read a
 The YAML overrides file cannot yet set these three fields; that gap is tracked
 in issue #429.
 
+### Once per run date — `allow_multiple_runs`
+
+By default a scheduled item runs **once per run date**: an external trigger
+that fires hourly runs a daily pipeline on the first pass, and later passes that
+day skip it:
+
+```console
+$ python -m cli orchestrate --app my_app.schedules --base-dir /data --once
+2026-05-29  claims  claims_publish  skipped  already succeeded on 2026-05-29 and allow_multiple_runs is off; force to run again
+```
+
+- **Only a success counts.** A failed or blocked attempt leaves the item to run
+  on the next pass.
+- **The period is the run date**, judged by the calendar date the success was
+  recorded on, the same fact that removes deadline pressure. A `--run-date` in
+  the past looks for a success recorded on that day.
+- **`--force` overrides it for the whole pass**, in `--once`, `--loop` and
+  `--plan` alike. To re-run one pipeline only, use
+  `python -m cli run pipelines/<name>`, which never consults a schedule.
+- **An overrides file may set it** per item, as `allow_multiple_runs: true`
+  beside `enabled` and `schedule`.
+
+An item that should run on every pass, such as a polling feed whose watermark
+makes a repeat cheap, declares `allow_multiple_runs=True`:
+
+```python
+ScheduledPipeline(
+    "pipelines/claims_poll",
+    Schedule.daily(),
+    allow_multiple_runs=True,
+)
+```
+
+The default was chosen as the safe one: a pipeline nobody has checked for
+same-day repeat safety runs once. The reasoning is
+[ADR-0031](adr/0031-a-scheduled-item-runs-once-per-run-date-by-default.md).
+
 Each output line is `run_date  set_name  pipeline  status`, where `pipeline` is
 the scheduled item's leaf name, followed by the decision's reason when it has
 one:
@@ -503,21 +546,33 @@ terms: a weekday schedule names the weekday, a monthly one names the date. It
 used to describe every schedule in weekday language, so a day-of-month schedule
 reported "is not due on monday".
 
-## Orchestration plan preview — `Orchestrator.plan()`
+## Orchestration plan preview — `orchestrate --plan`
 
 Before running `orchestrate`, you can preview what would happen for a given run
-date without executing any pipelines or touching any log file. Call
-`Orchestrator.plan(base_dir, run_date=...)` from Python — it reads the existing
+date without executing any pipelines, writing a run log, or recording an
+orchestration decision. Pass `--plan` in place of `--once` / `--loop`; it takes
+the same `--app`, `--calendar`, `--run-date` and base directory options:
+
+```sh
+python -m cli orchestrate --app pipelines.schedules --env prod --plan \
+    --calendar holidays.yml --run-date 2026-06-23
+```
+
+It prints `Orchestrator.plan(base_dir, run_date=...)`, which reads the existing
 run registry and returns a `PlanResult` whose items describe each scheduled
-pipeline's projected status:
+pipeline's projected status. The command exits 0 whatever the statuses are,
+since a preview reports and does not fail, and it judges `earliest_run` gates
+against the current time of day, as a pass started now would.
 
 | Status | Meaning |
 |--------|---------|
 | `ready` | schedule is due and all freshness requirements are met |
 | `skipped` | schedule is not due on that date, or the current time is before the item's `earliest_run` |
 | `disabled` | item has `enabled=False` |
-| `already-satisfied` | pipeline already succeeded on the run date |
+| `already-satisfied` | already succeeded on the run date and does not allow multiple runs (the default), so the pass will skip it (unless `--force`) |
 | `blocked` | a declared upstream is stale or missing |
+
+The same preview is available from Python:
 
 ```python
 from tools.orchestration import Orchestrator
@@ -526,28 +581,29 @@ result = orchestrator.plan("/data", run_date=dt.date(2026, 6, 23))
 print(result)
 ```
 
+Either way the preview reads:
+
 ```
 2026-06-23  claims  claims_ingest         ready              schedule daily is due; due by 09:00 (inherited from claims_reporting)
 2026-06-23  claims  claims_reporting      blocked            upstream claims_ingest is stale: ...
-2026-06-23  claims  claims_month_open     already-satisfied  already succeeded on 2026-06-23
+2026-06-23  claims  claims_poll           ready              schedule daily is due; already succeeded on 2026-06-23, runs again (allow_multiple_runs)
+2026-06-23  claims  claims_month_open     already-satisfied  already succeeded on 2026-06-23 and allow_multiple_runs is off; force to run again
 2026-06-23  claims  claims_quality_check  skipped            schedule monday,wednesday is not due on tuesday
 ```
 
 Rows are in the order the pass would attempt them, and a `ready` item's reason
-carries the deadline in force — including which dependent it was inherited from.
+carries the deadline in force — including which dependent it was inherited from —
+and, when it already succeeded on the run date, that the pass will run it again.
 
 `str(result)` renders an aligned table using only stdlib; columns are sized to
 the widest value so the output stays readable regardless of pipeline name length.
 
-> **`already-satisfied` is a projection `run_due_once` does not honour.** The
-> plan reads run history and reports a pipeline that already succeeded on the run
-> date; a `--once` pass does not — its "already ran" guard is local to the single
-> pass, so the next `--once` **will re-run** that pipeline. For an idempotent
-> feed that is harmless and is exactly what makes repeated same-day operation
-> safe; the divergence between the two is tracked in issue #404, which **remains
-> open**. Run ordering does not narrow it: the pass reads run history to decide
-> whether a deadline still presses, and for nothing else. "Has it run
-> today" never gates execution.
+> **`already-satisfied` is what the pass will do.** It is reported only for an
+> item held to once per run date (the default) that already succeeded on the run
+> date, which the pass skips. An item that may run again plans `ready` with
+> "runs again" in its reason, because the next `--once` will run it. (Before
+> `allow_multiple_runs`, every same-day success planned `already-satisfied` and
+> the pass re-ran it anyway; that was issue #404.)
 
 The **order** of the rows above is not a separate promise to keep — the plan and
 the pass read one derivation. Both iterate the sequence
@@ -562,8 +618,9 @@ carry its own copy, which had already drifted (it omitted the `for <pipeline>`
 that the guard's message ends with), so the same condition read differently
 depending on which command you ran. A `blocked` item's *wording* now matches what
 the run would say by construction rather than by discipline. That is a promise
-about freshness reasons specifically — not about the whole plan, which still
-diverges on `already-satisfied` (see the note above).
+about freshness reasons specifically. The plan does not model what a pass
+learns as it goes: an item whose in-set upstream fails during the pass plans
+`ready` but is recorded `blocked`.
 
 For per-file source artifact planning (catch-up scenarios where a backlog of
 files needs processing), use the standalone `plan_for_each()` helper:
@@ -583,10 +640,7 @@ items = plan_for_each(
 
 `plan_for_each()` returns one `PlanItem(status="ready")` per source file without
 consulting run history or calling any handler — it is a pure projection of
-planned per-file runs.
-
-> **Note:** CLI dry-run support for the `run` and `orchestrate` commands (passing
-> `--dry-run` / `--plan` on the command line) is a known follow-up.
+planned per-file runs. It has no CLI command.
 
 ## `migrate` — apply the SQL migrations that own the databases' shape
 
@@ -611,16 +665,46 @@ like for a subject following the medallion, not a shape this command requires.
 
 ```console
 $ python -m cli migrate --base-dir /data
-sharepoint_cases/raw     /data/sharepoint_cases/raw.db     applied 1: 0001_create_initial_tables.sql
-sharepoint_cases/silver  /data/sharepoint_cases/silver.db  applied 1: 0001_create_initial_tables.sql
-sharepoint_cases/gold    /data/sharepoint_cases/gold.db    up to date
+sharepoint_cases/raw     /data/sharepoint_cases/raw.db
+  1 pending
+    0001_create_initial_tables.sql  applied
+sharepoint_cases/silver  /data/sharepoint_cases/silver.db
+  1 pending
+    0001_create_initial_tables.sql  applied
+sharepoint_cases/gold    /data/sharepoint_cases/gold.db
+  up to date
 migrated 3 database(s): 2 applied, 1 up to date, 0 failed
 ```
 
-Each database is independent, with its own ledger, so a failure
-in one is reported to stderr and the walk continues to the rest — the same
-per-item failure isolation `orchestrate` applies to scheduled work. The command
-exits non-zero if anything failed.
+The report is one block per database. The header names the database as the
+tree names it and the file it lands in; the line beneath is its status —
+`up to date`, or how many migrations were outstanding when the command found it;
+then one line per outstanding migration with what became of it. Migrations the
+ledger already holds are not listed: the operator asked what still needs doing.
+
+Each database is independent, with its own ledger, so a failure in one is
+reported in its block and the walk continues to the rest — the same per-item
+failure isolation `orchestrate` applies to scheduled work. Within a database the
+runner stops at the first file that will not run: the files before it stay
+applied, the failing one shows SQLite's reason, and the ones behind it are
+`not attempted`. A set that cannot be trusted at all — a file edited after it
+was applied, two files claiming one version — has no per-file outcome, so the
+`FAILED` is the database's status line instead. The whole report, failures
+included, goes to stdout: a block split across two streams reassembles in the
+wrong order once they are captured together. The command exits non-zero if
+anything failed.
+
+```console
+$ python -m cli migrate --base-dir /data
+sharepoint_cases/raw     /data/sharepoint_cases/raw.db
+  3 pending
+    0002_add_case_type_index.sql  applied
+    0003_add_void_reason.sql      FAILED: near "CRATE": syntax error
+    0004_add_owner_index.sql      not attempted
+sharepoint_cases/silver  /data/sharepoint_cases/silver.db
+  FAILED: Migration was edited after it was applied: /repo/migrations/sharepoint_cases/silver/0001_create_initial_tables.sql (recorded checksum 3f2a..., file is 9c41...)
+migrated 2 database(s): 0 applied, 0 up to date, 2 failed
+```
 
 ### `--subject` / `--database` — migrate part of the tree, not all of it
 
@@ -633,13 +717,22 @@ Everything else is unchanged: the selected targets are walked in tree order,
 
 ```console
 $ python -m cli migrate --base-dir /data --subject sharepoint_cases
-sharepoint_cases/gold        /data/sharepoint_cases/gold.db        applied 1: 0002_add_void_reason_note.sql
-sharepoint_cases/quarantine  /data/sharepoint_cases/quarantine.db  applied 1: 0003_add_void_reason_note.sql
-sharepoint_cases/raw         /data/sharepoint_cases/raw.db         applied 1: 0002_add_void_reason_note.sql
-sharepoint_cases/silver      /data/sharepoint_cases/silver.db      applied 1: 0002_add_void_reason_note.sql
+sharepoint_cases/gold        /data/sharepoint_cases/gold.db
+  1 pending
+    0002_add_void_reason_note.sql  applied
+sharepoint_cases/quarantine  /data/sharepoint_cases/quarantine.db
+  1 pending
+    0003_add_void_reason_note.sql  applied
+sharepoint_cases/raw         /data/sharepoint_cases/raw.db
+  1 pending
+    0002_add_void_reason_note.sql  applied
+sharepoint_cases/silver      /data/sharepoint_cases/silver.db
+  1 pending
+    0002_add_void_reason_note.sql  applied
 migrated 4 database(s): 4 applied, 0 up to date, 0 failed
 $ python -m cli migrate --base-dir /data --database sharepoint_cases/silver
-sharepoint_cases/silver  /data/sharepoint_cases/silver.db  up to date
+sharepoint_cases/silver  /data/sharepoint_cases/silver.db
+  up to date
 migrated 1 database(s): 0 applied, 1 up to date, 0 failed
 ```
 
@@ -666,19 +759,26 @@ migrations?") and safe to run against a live share.
 
 ```console
 $ python -m cli migrate --base-dir /data --check
-sharepoint_cases/raw     /data/sharepoint_cases/raw.db     pending 1: 0002_add_case_type_index.sql
-sharepoint_cases/silver  /data/sharepoint_cases/silver.db  up to date
+sharepoint_cases/raw     /data/sharepoint_cases/raw.db
+  1 pending
+    0002_add_case_type_index.sql
+sharepoint_cases/silver  /data/sharepoint_cases/silver.db
+  up to date
 checked 2 database(s): 1 pending, 1 up to date, 0 failed
 $ echo $?
 1
 ```
 
+The blocks are the same shape as a real run's; the outstanding files are named
+without an outcome, because nothing was attempted.
+
 **It is deliberately not wired into `run` or `orchestrate`.** A pipeline can be
 invoked directly as `python -m pipelines.<name>`, which would bypass such a
 check anyway; and a run against an unmigrated database already fails at the
-write, naming the missing table. A *pending* migration instead surfaces SQLite's
-raw `no such column`, which fails fast but reads poorly — accepted rather than
-paid for with a check on every run.
+write, naming the missing table. A *pending* migration is caught the other way
+round: the write fails on the column SQLite does not have, reported as a
+`MissingColumnError` naming the table, the columns it does hold and this command
+— after the fact rather than paid for with a column check on every run.
 
 `--migrations-root` points the command at a different tree; it defaults to the
 `migrations/` directory of the checkout the `tools` package was imported from.
@@ -694,6 +794,11 @@ With no filter, prints the most recent run summary for **every** pipeline.
 leaf name a path-addressed pipeline records under. `--subject` narrows to
 labels carrying a `subject/` prefix (legacy subject-qualified runs); path-addressed
 runs use bare leaf names, so filter those with `--pipeline`.
+
+The cost follows the number of pipelines, not the length of their history. The
+exception is the first command to open a registry written before the latest-run
+index existed: it builds that index, reading the whole table under the write
+lock ([run-log-format.md](run-log-format.md#registry-ingest--incremental-high-water-mark)).
 
 ```console
 $ python -m cli status --base-dir /data

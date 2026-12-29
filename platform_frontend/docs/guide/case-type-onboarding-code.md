@@ -183,6 +183,39 @@ by the bank's own identity. The bank itself is the current version — there is 
 pointer file — so what publishing adds is the copy a Case completed against
 today's bank will later resolve.
 
+### Building the bank from a spreadsheet
+
+When the questions are authored in Excel, build the bank from the sheet instead
+of by hand (it needs `openpyxl`, which is in the repository root's venv):
+
+```sh
+python3 scripts/import_bank_from_excel.py --file questions.xlsx --sheet Questions \
+    --slug widget-review --label "Widget Review"
+```
+
+The first non-empty row is the header. Only a question text column (`text` or
+`Question`) is required. The others are `id`, `questionGroup`, `category`,
+`responseType` (blank means `outcome`), `options`, `optionOutcomes`
+(`Option = outcome-id`), `labels` (names or ids), `remediationActions`,
+`showWhen` (JSON) and `deprecated`. Headers ignore case and spacing, so
+`Question Group` works. A cell that holds several values takes one per line,
+or `|`-separated. An unknown column is an error, not ignored, so a misspelt
+header cannot silently drop a field.
+
+The sheet is applied **over** the existing bank, never in place of it:
+
+- The bank's label, Labels and Outcome vocabulary are kept.
+- A row with a blank `id` reuses the id of the existing question with the same
+  text. Otherwise it is minted the next id in the bank's style (`q-wr-0005`).
+- A question keeps any field the sheet has no column for, such as its
+  `showWhen`.
+- A question the sheet no longer lists is kept and marked `deprecated`.
+
+The script then runs `publish-bank.js` for the slug, so the new version is
+published and the bank's `history` advances by the same rule as above.
+Re-importing an unchanged sheet publishes nothing. Pass `--no-publish` to write
+the bank alone.
+
 Re-run it after every bank edit. Skipping it does not break anything
 immediately: a Case completed against an unpublished bank stamps a version, then
 re-opens behind an "as-reviewed version unavailable" banner because no file
@@ -286,7 +319,9 @@ What each field does, and how to choose its value:
   and omitting a key means "use the default", never "no threshold".
   - **`actionCentreSlaDays`** — how long a Case may sit in each Action Centre
     reason group before its waiting chip reads as breached, e.g.
-    `{ awaitingFrontline: 14 }`. Partial: name only the reasons you differ on.
+    `{ awaitingFrontline: 14 }`. Counted in calendar days on the viewer's own
+    calendar, so a Case that entered a group yesterday afternoon is one day
+    old this morning. Partial: name only the reasons you differ on.
     The reason ids are the ones in `ACTION_CENTRE_REASONS` — currently
     `overdue`, `awaitingFrontline`, `onHold`, `appeals` and `inProgress`;
     `npm run verify` rejects any other key. (`reopened` was removed by issue
@@ -344,7 +379,12 @@ What each field does, and how to choose its value:
   Any one of the viewer's roles matching is enough. The list can only **narrow**:
   the Section's access mode is resolved first, so naming a role never shows it a
   Section it is otherwise denied — this composes the Summary, it does not grant
-  access. The valid names are the `ROLES` list in
+  access. The one Section whose block is gated on the _Summary's_ access rather
+  than its own tab's is `details`: the Responsible Party side has no Details
+  tab and reads the Case Details as the first Summary block instead, so the
+  block appears for them whenever the Summary does (`summarySectionsFor` in
+  `src/services/section-access.js`). Membership and `showInSummary` still
+  apply to it as to any other block. The valid names are the `ROLES` list in
   `src/services/section-access.js`; `npm run verify` rejects anything else.
   Reach for it only when a block genuinely reads differently for different
   audiences — the boolean form stays the default.
@@ -360,6 +400,28 @@ What each field does, and how to choose its value:
   vocabulary, delegate to `computeConfiguredOutcome` as above. It is a plain
   exported function precisely so a future type can implement bespoke logic —
   applicability is data (`showWhen`), outcome is code.
+- **`selectQuestions`** _(optional)_ — narrows the bank for one Case by that
+  Case's own attributes, where `showWhen` can only look at other Answers. It is
+  handed the bank's active questions and the Case's `details`, and returns the
+  ones to keep:
+
+  ```js
+  selectQuestions(questions, details) {
+    return details.product === 'Mortgage'
+      ? questions
+      : questions.filter((q) => q.questionGroup !== 'Mortgage checks');
+  },
+  ```
+
+  - **Where it runs.** The Case Review loader applies it every time a Case is
+    opened, live or frozen.
+  - **What a dropped question does.** It is hidden and does not hold
+    completion open, and Answers to it are dropped.
+  - **Narrowing only.** The function can only narrow: anything it returns that
+    is not in the bank is ignored, and the bank's order stands.
+  - **Which keys it reads.** Read only the `details` keys you need. Selection
+    is opaque to the bank editor's impact simulator for now. See
+    [ADR-0056](../adr/0056-case-types-select-questions-by-case-attributes-in-code.md).
 
 Optional fields to know about (all in the `CaseTypeConfig` typedef):
 `sectionLabels` renames a Section's display copy per type. Each Section carries
@@ -367,7 +429,8 @@ two spellings — a `tab` caption and a panel `heading` — so an override is ei
 a bare string, renaming both (`{ questions: 'Assessment' }`), or an object
 naming either axis (`{ questions: { tab: 'Assess', heading: 'Assessment' } }`,
 or `{ details: { heading: 'About this Case' } }`). Omitted keys and omitted axes
-keep `DEFAULT_SECTION_LABELS`; `allowBulkOutcome: true` opts every Question
+keep the copy that Section itself declares in its `defaultLabels`, which is the
+only place that copy exists; `allowBulkOutcome: true` opts every Question
 Group into the bulk-outcome control, and `questionGroups` overrides that per
 group in either direction (`{ Build: { allowBulkOutcome: false } }`), so a type
 states the rule once and names only the exceptions; `captureGroups` extends

@@ -216,7 +216,7 @@ Two places hold system-of-record state and must be backed up **together**:
   `{raw,silver,gold}.db`: `quarantine.db` holds rejected observations that are
   equally un-re-fetchable. None of it can be recovered from the list, because a
   `Modified` window only returns what the list holds now.
-- `<base>/_checkpoints/sharepoint.db` — the feed's place in the source.
+- `<base>/_checkpoints/sources.db` — the feed's place in the source.
 
 Restoring one without the other forks the feed. Get this in place before the
 feed has accumulated anything you would miss.
@@ -267,7 +267,7 @@ Do not proceed past stage 4 unless all of these hold:
 ### If the `notifications` pipeline is going live alongside this feed
 
 It reads this feed's gold, so it cannot be pointed at a tenant before this one
-is. Three items, all in
+is. Four items, all in
 [`data-dictionary-notifications.md`](data-dictionary-notifications.md):
 
 - [ ] `CASE_LINK_TEMPLATE` in `pipelines/notifications/pipeline.py` has the real
@@ -288,6 +288,13 @@ is. Three items, all in
       Decide before that run whether the backlog should be sent or dropped, and
       act on the file accordingly. Every pass after it emits only what has
       changed.
+- [ ] If the `notifications` ledger already exists from before Reopen, run
+      `python -m cli migrate` so `notified_reportable` gains `reportable_at`,
+      and run this pipeline once **before** the frontend that offers Reopen
+      is released. That first run adopts each earlier ledger row at its
+      Case's current `reportable_at`; a Case reopened and sent again before
+      it would be adopted at the new value and not notified for that
+      re-send.
 
 ## Rollback
 

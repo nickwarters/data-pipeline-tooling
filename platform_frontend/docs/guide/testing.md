@@ -24,12 +24,11 @@ The frontend `*.test.js` suite was reviewed by test name and assertion shape,
 with particular attention to ordered collections and tests combining several
 assertion groups. The demonstrated overlaps found in that pass were:
 
-- `section-registry.test.js` checked registry field types in both a partial
-  wiring test and the exact shape test, and combined tab ordering with the
-  exclusion of Conversation. The duplicate shape test was removed and tab
-  ordering and tab eligibility now have separate owners.
+- `section-manifest.test.js` combined tab ordering with the exclusion of
+  Conversation, and the derivation of Summary blocks with their order. Each now
+  has its own test.
 - `section-access-matrix.test.js` restated the ordered Section inventory already
-  owned by the registry suite. That duplicate inventory assertion was removed.
+  owned by the manifest suite. That duplicate inventory assertion was removed.
 - `cora-case-review-slice.test.js` combined configured tab captions with panel
   and Summary heading labels. Those rendering contracts now have focused tests
   sharing one render helper; caption membership remains order-insensitive.

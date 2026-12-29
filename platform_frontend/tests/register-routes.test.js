@@ -23,6 +23,7 @@ import assert from 'node:assert/strict';
 import { isolateBrowserGlobals } from './helpers/browser-globals.js';
 import { makePermissions } from './helpers/fixtures.js';
 import { resolveCapabilities } from '../src/services/permissions.js';
+import { APP_CONFIG } from '../src/app-config.js';
 
 isolateBrowserGlobals();
 
@@ -35,8 +36,13 @@ const replacedUrls = [];
   replace: (/** @type {string} */ url) => replacedUrls.push(url),
 };
 
-const { routeTable, registerRoutes } =
-  await import('../src/setup/register-routes.js');
+const {
+  routeTable,
+  registerRoutes,
+  navItemsFor,
+  resolveDefaultLandingPath,
+  FALLBACK_LANDING_PATH,
+} = await import('../src/setup/register-routes.js');
 
 /**
  * @param {string[]} journeyCaseSources
@@ -87,6 +93,10 @@ test('registerRoutes: registers the complete public route contract, in order', (
     '#/roadmap',
     '#/my-team',
     '#/search',
+    '#/case-support',
+    '#/case-support/:caseType/:id',
+    '#/access',
+    '#/access/:account',
   ]);
 });
 
@@ -217,9 +227,58 @@ test('route table: the question bank page loader is overridable by the host', as
   assert.equal(await load(), swapped);
 });
 
+test('route table: the host substitute is the page that actually mounts', async () => {
+  // Resolving the substitute is not the same fact as mounting it. The dev/mock
+  // harness swaps this page through AppContext, and the swap is only worth
+  // anything if the module the router reaches is the substitute's.
+  /** @type {unknown[]} */
+  const mounted = [];
+  const substitute = {
+    createRouteSlice: (/** @type {any} */ params) => {
+      mounted.push(params);
+      return {
+        initialState: {},
+        reducer: (/** @type {any} */ s) => s,
+        render() {},
+      };
+    },
+  };
+
+  /** @type {Record<string, any>} */
+  const handlers = {};
+  registerRoutes(
+    /** @type {any} */ ({
+      register: (/** @type {string} */ pattern, /** @type {any} */ handler) => {
+        handlers[pattern] = handler;
+      },
+    }),
+    /** @type {any} */ ({
+      // A Maintainer: the editor route is guarded now, so the mount only
+      // happens for someone allowed to open it.
+      ...makeContext([], { isMaintainer: true }),
+      loadQuestionBankEditor: async () => substitute,
+    })
+  );
+
+  await handlers['#/question-bank'].mount(
+    /** @type {any} */ ({ replaceChildren() {} }),
+    { id: 'q1' }
+  );
+
+  assert.deepEqual(
+    mounted,
+    [{ id: 'q1' }],
+    'the substitute page is the one the router mounted'
+  );
+});
+
 test('journey cases guard: admits a user who owns a Journey Case Type', () => {
   replacedUrls.length = 0;
-  const { guard } = routeTable(makeContext(['complaints']))['journey-cases'];
+  // The capability, not the resolved sources: the two differ only when an
+  // owned Case Type's module failed to evaluate, and the banner names that.
+  const { guard } = routeTable(
+    makeContext([], { ownedJourneyCaseTypes: ['complaints'] })
+  )['journey-cases'];
 
   assert.equal(guard?.(), true);
   assert.deepEqual(replacedUrls, [], 'an eligible user is not bounced');
@@ -227,7 +286,9 @@ test('journey cases guard: admits a user who owns a Journey Case Type', () => {
 
 test('journey cases guard: bounces a non-Journey-Owner without mounting the page', () => {
   replacedUrls.length = 0;
-  const { guard } = routeTable(makeContext([]))['journey-cases'];
+  const { guard } = routeTable(makeContext([], { ownedJourneyCaseTypes: [] }))[
+    'journey-cases'
+  ];
 
   assert.equal(
     guard?.(),
@@ -248,8 +309,12 @@ test('route table: only the eligibility-gated routes guard their mount', () => {
   assert.deepEqual(gated, [
     'my-stats',
     'team-stats',
+    'question-bank',
     'journey-cases',
+    'my-team',
     'search',
+    'case-support',
+    'access',
   ]);
 });
 
@@ -347,4 +412,435 @@ test('search guard: bounces a user without the capability, without mounting the 
   // does: Back must not return the user to the route that just bounced them.
   assert.deepEqual(replacedUrls, ['/SitePages/app.aspx#/']);
   assert.equal(location.hash, '', 'does not push a history entry');
+});
+
+// --- Where an unmatched user lands ---
+
+/**
+ * A page list standing in for the composition, so these tests state the rule
+ * rather than today's three landing pages.
+ *
+ * @param {any[]} plugins
+ * @param {() => unknown} run
+ */
+function withPagePlugins(plugins, run) {
+  const config = /** @type {any} */ (APP_CONFIG);
+  const original = config.pagePlugins;
+  config.pagePlugins = plugins;
+  try {
+    return run();
+  } finally {
+    config.pagePlugins = original;
+  }
+}
+
+test('landing: the matching rule wins, and its first path is where the user goes', () => {
+  withPagePlugins(
+    [
+      {
+        id: 'a',
+        paths: ['#/a'],
+        page: {},
+        defaultFor: () => false,
+        defaultForOrder: 10,
+      },
+      {
+        id: 'b',
+        paths: ['#/b', '#/b/:id'],
+        page: {},
+        defaultFor: () => true,
+        defaultForOrder: 20,
+      },
+    ],
+    () => {
+      assert.equal(resolveDefaultLandingPath(/** @type {any} */ ({})), '#/b');
+    }
+  );
+});
+
+test('landing: rank settles a user two rules both match, not list order', () => {
+  const later = {
+    id: 'later',
+    paths: ['#/later'],
+    page: {},
+    defaultFor: () => true,
+    defaultForOrder: 10,
+  };
+  const earlier = {
+    id: 'earlier',
+    paths: ['#/earlier'],
+    page: {},
+    defaultFor: () => true,
+    defaultForOrder: 5,
+  };
+
+  // Declared in both orders: the answer is the rank, so it does not move.
+  for (const plugins of [
+    [later, earlier],
+    [earlier, later],
+  ]) {
+    withPagePlugins(plugins, () => {
+      assert.equal(
+        resolveDefaultLandingPath(/** @type {any} */ ({})),
+        '#/earlier'
+      );
+    });
+  }
+});
+
+test('landing: no rule matching falls to #/, which is the page written for that viewer', () => {
+  withPagePlugins(
+    [
+      {
+        id: 'a',
+        paths: ['#/a'],
+        page: {},
+        defaultFor: () => false,
+        defaultForOrder: 10,
+      },
+    ],
+    () => {
+      assert.equal(
+        resolveDefaultLandingPath(/** @type {any} */ ({})),
+        FALLBACK_LANDING_PATH
+      );
+      assert.equal(FALLBACK_LANDING_PATH, '#/');
+    }
+  );
+});
+
+test('landing: two rules at the same rank throw, naming both', () => {
+  withPagePlugins(
+    [
+      {
+        id: 'reviewer',
+        paths: ['#/reviewer'],
+        page: {},
+        defaultFor: () => true,
+        defaultForOrder: 10,
+      },
+      {
+        id: 'controls',
+        paths: ['#/controls'],
+        page: {},
+        defaultFor: () => true,
+        defaultForOrder: 10,
+      },
+    ],
+    () => {
+      // A tie is a mistake in the list. Picking one hides precedence inside
+      // whichever predicate happens to be earlier, which is how first-match
+      // resolution shipped access bugs before.
+      assert.throws(
+        () => resolveDefaultLandingPath(/** @type {any} */ ({})),
+        /ambiguous landing: reviewer, controls/
+      );
+    }
+  );
+});
+
+// --- The landing rules this application actually declares ---
+
+test('landing: a Controls user starts on the cross-Case-Type lookup', () => {
+  assert.equal(
+    resolveDefaultLandingPath(
+      makePermissions({ isReviewer: false, isControls: true })
+    ),
+    '#/search'
+  );
+});
+
+test('landing: Controls yields to a user who also has a queue of their own', () => {
+  // Ranked, not first-match: a Controls user who is also something else gets
+  // the more specific answer, and which it is comes from defaultForOrder.
+  const controls = makePermissions({ isReviewer: false, isControls: true });
+  const ranks = APP_CONFIG.pagePlugins
+    .filter((plugin) => plugin.defaultFor?.(controls))
+    .map((plugin) => plugin.defaultForOrder);
+
+  assert.deepEqual(ranks, [30], 'Controls is the last of the landing ranks');
+});
+
+// --- An unauthorised direct visit bounces before anything mounts ---
+
+/**
+ * The real entry for a route, with only its page module swapped for a spy —
+ * so the guard under test is the one the application actually declares.
+ *
+ * @param {string} id
+ * @param {any} context
+ * @returns {{ mount: (container: any, params: any) => unknown, mounted: string[] }}
+ */
+function handlerFor(id, context) {
+  const config = /** @type {any} */ (APP_CONFIG);
+  const original = config.pagePlugins;
+  /** @type {string[]} */
+  const mounted = [];
+  const spyPage = {
+    createRouteSlice: () => {
+      mounted.push(id);
+      return {
+        initialState: {},
+        reducer: (/** @type {any} */ s) => s,
+        render() {},
+      };
+    },
+  };
+  config.pagePlugins = original.map((/** @type {any} */ plugin) =>
+    plugin.id === id ? { ...plugin, page: spyPage } : plugin
+  );
+  /** @type {Record<string, any>} */
+  const handlers = {};
+  try {
+    registerRoutes(
+      /** @type {any} */ ({
+        register: (
+          /** @type {string} */ pattern,
+          /** @type {any} */ handler
+        ) => {
+          handlers[pattern] = handler;
+        },
+      }),
+      context
+    );
+  } finally {
+    config.pagePlugins = original;
+  }
+  const plugin = original.find((/** @type {any} */ entry) => entry.id === id);
+  return { mount: handlers[plugin.paths[0]].mount, mounted };
+}
+
+for (const [id, capability] of [
+  ['my-stats', 'isReviewer'],
+  ['team-stats', 'isReviewerManager'],
+]) {
+  test(`${id}: an unauthorised direct visit lands on #/ without mounting the slice`, async () => {
+    replacedUrls.length = 0;
+    const denied = handlerFor(id, makeContext([], { [capability]: false }));
+    await denied.mount({ replaceChildren() {} }, {});
+
+    assert.deepEqual(replacedUrls, ['/SitePages/app.aspx#/']);
+    assert.deepEqual(
+      denied.mounted,
+      [],
+      'no slice, store or effect runs for an ineligible user'
+    );
+
+    // The other half, or the assertion above would pass for any reason at all.
+    replacedUrls.length = 0;
+    const allowed = handlerFor(id, makeContext([], { [capability]: true }));
+    await allowed.mount({ replaceChildren() {} }, {});
+
+    assert.deepEqual(replacedUrls, [], 'an eligible user is not bounced');
+    assert.deepEqual(allowed.mounted, [id], 'and their page mounts');
+  });
+}
+
+test("my-team: the link and the route are both a Reviewer Manager's", () => {
+  // Deliberately not "…so allocation is secure". Client-side gating is UX
+  // only here; the boundary that stops a non-manager allocating a Case is the
+  // SharePoint list ACL, and hiding a link makes nothing safe.
+  const manager = makePermissions({
+    isReviewer: false,
+    isReviewerManager: true,
+  });
+  const other = makePermissions({ isReviewer: true });
+
+  const entry = APP_CONFIG.pagePlugins.find(
+    (plugin) => plugin.id === 'my-team'
+  );
+  assert.ok(entry?.guard, 'the route is guarded, not just the link');
+  assert.equal(entry.guard(manager), true);
+  assert.equal(entry.guard(other), false);
+
+  assert.deepEqual(
+    navItemsFor(manager).map((item) => item.href),
+    ['#/dashboard', '#/roadmap', '#/team-stats', '#/my-team']
+  );
+  assert.ok(!navItemsFor(other).some((item) => item.href === '#/my-team'));
+});
+
+test('landing: an Adviser starts on their own Case list', () => {
+  assert.equal(
+    resolveDefaultLandingPath(
+      makePermissions({ isReviewer: false, isAdviser: true })
+    ),
+    '#/my-cases'
+  );
+});
+
+test('landing: an Adviser who is also Controls resolves by rank, not by list order', () => {
+  // Both rules match. Neither predicate negates the other — the old draft's
+  // `&& !caps.isReviewer` pattern encoded precedence inside one of two
+  // predicates, invisible from the other. The rank says it out loud.
+  const both = makePermissions({
+    isReviewer: false,
+    isAdviser: true,
+    isControls: true,
+  });
+
+  assert.equal(resolveDefaultLandingPath(both), '#/my-cases');
+  assert.deepEqual(
+    APP_CONFIG.pagePlugins
+      .filter((plugin) => plugin.defaultFor?.(both))
+      .map((plugin) => plugin.id),
+    ['my-cases', 'search'],
+    'both rules match; the rank picks'
+  );
+});
+
+test('the Case-list routes carry no nav item, as they did not before', () => {
+  // The ticket asked for a nav entry on each of these three and also for
+  // "links and order unchanged per persona". They cannot both hold: none of
+  // the three has a link today, so adding one would change every persona's
+  // bar. The constraint every ticket in the phase shares wins.
+  for (const id of ['team-cases', 'my-cases', 'journey-cases']) {
+    const entry = APP_CONFIG.pagePlugins.find((plugin) => plugin.id === id);
+    assert.equal(entry?.nav, undefined, `${id} has no nav item`);
+  }
+});
+
+test('journey-cases guards on the capability, not on the resolved sources', () => {
+  const entry = APP_CONFIG.pagePlugins.find(
+    (plugin) => plugin.id === 'journey-cases'
+  );
+  assert.equal(
+    entry?.guard?.(
+      makePermissions({ isReviewer: false, ownedJourneyCaseTypes: ['c'] })
+    ),
+    true
+  );
+  assert.equal(
+    entry?.guard?.(
+      makePermissions({ isReviewer: false, ownedJourneyCaseTypes: [] })
+    ),
+    false
+  );
+});
+
+test('landing: a Reviewer starts on the Dashboard, and outranks their other roles', () => {
+  assert.equal(
+    resolveDefaultLandingPath(makePermissions({ isReviewer: true })),
+    '#/dashboard'
+  );
+
+  // Every rule matches this user; the rank decides, not the list order.
+  const everything = makePermissions({
+    isReviewer: true,
+    isAdviser: true,
+    isControls: true,
+  });
+  assert.equal(resolveDefaultLandingPath(everything), '#/dashboard');
+  assert.deepEqual(
+    APP_CONFIG.pagePlugins
+      .filter((plugin) => plugin.defaultFor?.(everything))
+      .map((plugin) => plugin.defaultForOrder),
+    [10, 20, 30]
+  );
+});
+
+test('landing: home is the fallback and never a rule', () => {
+  // Both a rule and the fallback would make one page reachable two ways with
+  // two different precedences.
+  const root = APP_CONFIG.pagePlugins.find((plugin) => plugin.id === 'root');
+  assert.equal(root?.defaultFor, undefined);
+  assert.deepEqual(root?.paths, [FALLBACK_LANDING_PATH]);
+
+  // A user no rule recognises, derived from real group membership rather than
+  // asserted by a fixture: `isVisitor` is true iff they hold no capability at
+  // all, so this is also what an unresolved or misconfigured group produces —
+  // a degraded path rather than a persona.
+  const unmatched = resolveCapabilities([]);
+  assert.equal(unmatched.isVisitor, true);
+  assert.equal(resolveDefaultLandingPath(unmatched), FALLBACK_LANDING_PATH);
+});
+
+test('question-bank: the route is guarded to the same people as its link', () => {
+  // Decided rather than left: a nav item narrower than its route meant anyone
+  // with the URL could open the editor. What protects a bank is the
+  // SharePoint list ACL; this makes the offer and the reachable agree.
+  const entry = APP_CONFIG.pagePlugins.find(
+    (plugin) => plugin.id === 'question-bank'
+  );
+  assert.ok(entry?.guard);
+  assert.equal(entry.nav?.isVisible, undefined, 'stated once, not twice');
+
+  for (const [allowed, overrides] of /** @type {[boolean, any][]} */ ([
+    [true, { ownedCaseTypes: ['complaints'] }],
+    [true, { isMaintainer: true }],
+    [false, { isReviewer: true }],
+    [false, { isReviewerManager: true }],
+    [false, {}],
+  ])) {
+    const caps = makePermissions({ isReviewer: false, ...overrides });
+    assert.equal(entry.guard(caps), allowed, JSON.stringify(overrides));
+  }
+});
+
+// --- Case Review: two hashes, one page, and no nav ---
+
+test('case review: both hash shapes reach the page, with their own params', async () => {
+  const { Router } = await import('../src/lib/router.js');
+  const config = /** @type {any} */ (APP_CONFIG);
+  const original = config.pagePlugins;
+  /** @type {any[]} */
+  const mounted = [];
+  config.pagePlugins = original.map((/** @type {any} */ plugin) =>
+    plugin.id === 'case'
+      ? {
+          ...plugin,
+          page: {
+            createRouteSlice: (/** @type {any} */ params) => {
+              mounted.push(params);
+              return {
+                initialState: {},
+                reducer: (/** @type {any} */ s) => s,
+                render() {},
+              };
+            },
+          },
+        }
+      : plugin
+  );
+
+  try {
+    // `navigate` rather than `init`: init also subscribes to hashchange and
+    // navigates wherever the stubbed location points, and neither is what is
+    // under test here. The spy slice renders nothing, so it needs no container.
+    const router = new Router();
+    registerRoutes(/** @type {any} */ (router), makeContext());
+    await router.navigate('#/case/complaints/c1');
+    await router.navigate('#/case/c1');
+  } finally {
+    config.pagePlugins = original;
+  }
+
+  assert.deepEqual(mounted, [
+    { caseType: 'complaints', id: 'c1', queryString: '' },
+    { id: 'c1', queryString: '' },
+  ]);
+});
+
+test('case review is not a destination: no nav item and no landing rule', () => {
+  // Asserted rather than left implicit. Nobody navigates to a Case from the
+  // bar and nobody lands on one, and an entry that quietly grew either would
+  // put a Case in the nav for every user.
+  const entry = APP_CONFIG.pagePlugins.find((plugin) => plugin.id === 'case');
+  assert.ok(entry);
+  assert.equal(entry.nav, undefined);
+  assert.equal(entry.defaultFor, undefined);
+  assert.deepEqual(entry.paths, ['#/case/:caseType/:id', '#/case/:id']);
+  assert.ok(
+    !navItemsFor(makePermissions({ isReviewer: true })).some(
+      (item) => item.id === 'case'
+    )
+  );
+});
+
+test('route table: a route is titled by its own title, else its nav label', () => {
+  const table = routeTable(makeContext());
+  assert.equal(table['team-stats'].title, 'Team Stats');
+  assert.equal(table.case.title, 'Case');
+  assert.equal(table['team-cases'].title, 'Team Cases');
+  assert.equal(table.root.title, undefined);
 });

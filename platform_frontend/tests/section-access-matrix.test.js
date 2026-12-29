@@ -8,7 +8,9 @@ import {
   assertGrid,
   assertMatrixGrid,
 } from './helpers/section-access.js';
+import { configureAppSections } from './helpers/configure-sections.js';
 
+configureAppSections();
 // Capability: the complete role-by-section access matrix.
 
 test('matrix — In-progress Case (no actions, default appeal config → responsiblePartyManager raiser)', () => {

@@ -2,6 +2,7 @@
 import { isOverdue } from '../evaluators/overdue-evaluator.js';
 import { toBareAccount } from './account-name.js';
 import { withAssignmentStamp } from './assignment-stamp.js';
+import { withResponsiblePartyManager } from './responsible-party-manager.js';
 import {
   BANKS_DIR,
   bankArtifactName as bankName,
@@ -9,6 +10,8 @@ import {
 } from '../lib/bank-artifacts.js';
 import { declaredBankVersion } from '../lib/bank-version.js';
 import { loadBank } from '../../case-types/load-bank.js';
+import { failureOf } from './save-failure.js';
+import { toStorableText } from '../lib/storable-text.js';
 
 /** @typedef {import('../sharepoint-client.js').CaseRow} CaseRow */
 /** @typedef {import('../sharepoint-client.js').ListCasesFilter} ListCasesFilter */
@@ -17,9 +20,13 @@ import { loadBank } from '../../case-types/load-bank.js';
 /** @typedef {import('../sharepoint-client.js').PatchResult} PatchResult */
 /** @typedef {import('../sharepoint-client.js').PersonResult} PersonResult */
 /** @typedef {import('../sharepoint-client.js').RoadmapItem} RoadmapItem */
+/** @typedef {import('../sharepoint-client.js').SupportLogEntry} SupportLogEntry */
+/** @typedef {import('../sharepoint-client.js').NewSupportLogEntry} NewSupportLogEntry */
+/** @typedef {import('../sharepoint-client.js').AccessLogEntry} AccessLogEntry */
+/** @typedef {import('../sharepoint-client.js').NewAccessLogEntry} NewAccessLogEntry */
 
 /** @typedef {import('../sharepoint-client.js').VersionedExport} VersionedExport */
-/** @typedef {PersonResult & { manager?: string }} DirectoryPerson */
+/** @typedef {PersonResult & { manager?: string, groups?: string[] }} DirectoryPerson */
 
 export class MockSharePointClient {
   /**
@@ -31,6 +38,10 @@ export class MockSharePointClient {
    * versionedExports?: Record<string, VersionedExport>,
    * lists?: Record<string, CaseRow[]>,
    * roadmapItems?: RoadmapItem[],
+   * supportLog?: SupportLogEntry[],
+   * accessLog?: AccessLogEntry[],
+   * readOnlyGroups?: string[],
+   * missingGroups?: string[],
    * now?: () => Date
    * }} opts
    */
@@ -42,12 +53,19 @@ export class MockSharePointClient {
     versionedExports = /** @type {Record<string, VersionedExport>} */ ({}),
     lists = /** @type {Record<string, CaseRow[]>} */ ({}),
     roadmapItems = [],
+    supportLog = [],
+    accessLog = [],
+    readOnlyGroups = [],
+    missingGroups = [],
     now = () => new Date(),
   }) {
     this._now = now;
     this._personas = personas;
     this._persona = persona;
-    this._people = people.slice();
+    // Cloned, because a group write changes a person and the fixture is shared across clients.
+    this._people = people.map((person) => structuredClone(person));
+    this._readOnlyGroups = new Set(readOnlyGroups);
+    this._missingGroups = new Set(missingGroups);
     this._bankVersions = bankVersions;
     this._versionedExports = versionedExports;
     this._roadmapItems = roadmapItems.map((item) => ({
@@ -62,8 +80,14 @@ export class MockSharePointClient {
         rows.map((c) => ({ ...c, answers: { ...c.answers } })),
       ])
     );
+    this._supportLog = supportLog.map((entry) => structuredClone(entry));
+    this._supportLogCounter = 5000;
+    this._accessLog = accessLog.map((entry) => structuredClone(entry));
+    this._accessLogCounter = 7000;
     this._etagCounter = 1000;
     this._injectNext412 = false;
+    /** @type {PatchResult | null} */
+    this._injectNextFailure = null;
   }
 
   /**
@@ -89,6 +113,19 @@ export class MockSharePointClient {
   }
 
   /**
+   * The next patchCase returns this result without writing. A result with no
+   * `failure` is classified from its status, as the real client does.
+   *
+   * @param {PatchResult} result a result with `ok: false`
+   */
+  injectPatchFailure(result) {
+    this._injectNextFailure = {
+      ...result,
+      failure: failureOf(result),
+    };
+  }
+
+  /**
    * @param {string} id
    * @param {CaseReadOptions} [opts]
    * @returns {Promise<CaseRow|null>}
@@ -106,21 +143,33 @@ export class MockSharePointClient {
    * @returns {Promise<PatchResult>}
    */
   async patchCase(id, fields, etag, opts = {}) {
+    if (this._injectNextFailure) {
+      const failed = this._injectNextFailure;
+      this._injectNextFailure = null;
+      return failed;
+    }
     if (this._injectNext412) {
       this._injectNext412 = false;
       return { ok: false, status: 412 };
     }
+    // Looked up before the row is read, so nothing can move between the ETag
+    // check and the write.
+    const withManager = await withResponsiblePartyManager(fields, this);
 
     const cases = this._caseStore(opts);
     const idx = cases.findIndex((c) => c.id === id);
-    if (idx === -1) return { ok: false, status: 404 };
+    if (idx === -1) {
+      return { ok: false, status: 404, failure: { reason: 'not-found' } };
+    }
     if (cases[idx].etag !== etag) return { ok: false, status: 412 };
 
     const newEtag = String(++this._etagCounter);
     // The same write-path rule the real client applies, applied here for the
     // same reason: the mock-first loop must show what production stores, so the
-    // two clients cannot drift on when a Case's assignment time is written.
-    const stamped = withAssignmentStamp(fields, this._now);
+    // two clients cannot drift on when a Case's assignment time is written, or
+    // on whose manager is recorded beside the Responsible Party, or on which
+    // pasted characters survive into a text field.
+    const stamped = storableFields(withAssignmentStamp(withManager, this._now));
     const next = /** @type {CaseRow} */ ({
       ...cases[idx],
       ...stamped,
@@ -315,6 +364,41 @@ export class MockSharePointClient {
     }));
   }
 
+  /**
+   * @param {{ caseType: string, caseId: string }} subject
+   * @param {{ signal?: AbortSignal }} [opts]
+   * @returns {Promise<SupportLogEntry[]>}
+   */
+  async listSupportLog({ caseType, caseId }, opts = {}) {
+    const entries = this._supportLog
+      .filter((entry) => entry.caseType === caseType && entry.caseId === caseId)
+      // Newest first, ties broken by id, exactly as the list is read.
+      .sort(
+        (a, b) =>
+          b.createdAt.localeCompare(a.createdAt) || Number(b.id) - Number(a.id)
+      )
+      .map((entry) => structuredClone(entry));
+    return settle(opts.signal, entries);
+  }
+
+  /**
+   * Append-only, stamped with the persona and the injected clock as SharePoint would.
+   *
+   * @param {NewSupportLogEntry} entry
+   * @returns {Promise<string>}
+   */
+  async addSupportLogEntry(entry) {
+    const id = String(++this._supportLogCounter);
+    const author = await this.getCurrentUser();
+    this._supportLog.push({
+      ...structuredClone(entry),
+      id,
+      createdAt: this._now().toISOString(),
+      createdBy: author.displayName,
+    });
+    return id;
+  }
+
   /** @returns {Promise<string[]>} */
   async getCurrentUserGroups() {
     return this._personas[this._persona]?.groups ?? [];
@@ -338,6 +422,152 @@ export class MockSharePointClient {
           ? { loginName, displayName }
           : { loginName, displayName, email }
       );
+  }
+
+  /**
+   * The fixture directory's members of one group.
+   *
+   * @param {string} groupName
+   * @param {{ signal?: AbortSignal }} [opts]
+   * @returns {Promise<PersonResult[]>}
+   */
+  async listGroupMembers(groupName, opts = {}) {
+    const members = this._people
+      .filter((person) => person.groups?.includes(groupName))
+      .map(({ loginName, displayName, email }) =>
+        email === undefined
+          ? { loginName, displayName }
+          : { loginName, displayName, email }
+      );
+    return settle(opts.signal, members);
+  }
+
+  /**
+   * The groups the fixture directory holds a person in; a person it does not know holds none.
+   *
+   * @param {string} account
+   * @param {{ signal?: AbortSignal }} [opts]
+   * @returns {Promise<string[]>}
+   */
+  async listUserGroups(account, opts = {}) {
+    return settle(opts.signal, [...(this._person(account)?.groups ?? [])]);
+  }
+
+  /**
+   * Editable unless the client was built with the group read-only or missing.
+   *
+   * @param {string[]} groupNames
+   * @param {{ signal?: AbortSignal }} [opts]
+   * @returns {Promise<Record<string, import('../sharepoint-client.js').GroupEditability>>}
+   */
+  async getGroupEditability(groupNames, opts = {}) {
+    return settle(
+      opts.signal,
+      Object.fromEntries(
+        groupNames.map((name) => [name, this._editability(name)])
+      )
+    );
+  }
+
+  /**
+   * @param {string} groupName
+   * @param {string} account
+   * @returns {Promise<import('../sharepoint-client.js').GroupMemberWrite>}
+   */
+  async addGroupMember(groupName, account) {
+    return this._writeMembership(groupName, account, (groups) =>
+      groups.includes(groupName) ? groups : [...groups, groupName]
+    );
+  }
+
+  /**
+   * @param {string} groupName
+   * @param {string} account
+   * @returns {Promise<import('../sharepoint-client.js').GroupMemberWrite>}
+   */
+  async removeGroupMember(groupName, account) {
+    // SharePoint refuses to remove someone from a group they are not in, so the mock does too.
+    return this._writeMembership(
+      groupName,
+      account,
+      (groups) => groups.filter((group) => group !== groupName),
+      (groups) => groups.includes(groupName)
+    );
+  }
+
+  /**
+   * @param {string} groupName
+   * @param {string} account
+   * @param {(groups: string[]) => string[]} change
+   * @param {(groups: string[]) => boolean} [allowed] whether the write is accepted for the person's current groups
+   * @returns {Promise<import('../sharepoint-client.js').GroupMemberWrite>}
+   */
+  async _writeMembership(groupName, account, change, allowed = () => true) {
+    const editability = this._editability(groupName);
+    if (editability === 'missing') return { ok: false, status: 404 };
+    if (editability === 'read-only') return { ok: false, status: 403 };
+    const person = this._person(account);
+    if (!person) return { ok: false, status: 404 };
+    if (!allowed(person.groups ?? [])) return { ok: false, status: 400 };
+    person.groups = change(person.groups ?? []);
+    return { ok: true };
+  }
+
+  /**
+   * @param {string} groupName
+   * @returns {import('../sharepoint-client.js').GroupEditability}
+   */
+  _editability(groupName) {
+    if (this._missingGroups.has(groupName)) return 'missing';
+    return this._readOnlyGroups.has(groupName) ? 'read-only' : 'editable';
+  }
+
+  /**
+   * @param {string} account
+   * @returns {DirectoryPerson | undefined}
+   */
+  _person(account) {
+    const wanted = account.toLowerCase();
+    return this._people.find(
+      (person) => person.loginName.toLowerCase() === wanted
+    );
+  }
+
+  /**
+   * One person's Access Log, newest first, ties broken by id, exactly as the list is read.
+   *
+   * @param {{ account: string }} subject
+   * @param {{ signal?: AbortSignal }} [opts]
+   * @returns {Promise<AccessLogEntry[]>}
+   */
+  async listAccessLog({ account }, opts = {}) {
+    const wanted = account.toLowerCase();
+    const entries = this._accessLog
+      .filter((entry) => entry.account.toLowerCase() === wanted)
+      .sort(
+        (a, b) =>
+          b.createdAt.localeCompare(a.createdAt) || Number(b.id) - Number(a.id)
+      )
+      .map((entry) => structuredClone(entry));
+    return settle(opts.signal, entries);
+  }
+
+  /**
+   * Append-only, stamped with the persona and the injected clock as SharePoint would.
+   *
+   * @param {NewAccessLogEntry} entry
+   * @returns {Promise<string>}
+   */
+  async addAccessLogEntry(entry) {
+    const id = String(++this._accessLogCounter);
+    const author = await this.getCurrentUser();
+    this._accessLog.push({
+      ...structuredClone(entry),
+      id,
+      createdAt: this._now().toISOString(),
+      createdBy: author.displayName,
+    });
+    return id;
   }
 
   /**
@@ -496,4 +726,20 @@ function cloneCase(row) {
  */
 function withDerivedOverdue(row) {
   return { ...row, overdue: isOverdue(row) };
+}
+
+/**
+ * Only top-level text: blob fields are objects here, and the real client
+ * escapes their strings when it serialises them.
+ *
+ * @param {Partial<CaseRow>} fields
+ * @returns {Partial<CaseRow>}
+ */
+function storableFields(fields) {
+  return Object.fromEntries(
+    Object.entries(fields).map(([field, value]) => [
+      field,
+      typeof value === 'string' ? toStorableText(value) : value,
+    ])
+  );
 }

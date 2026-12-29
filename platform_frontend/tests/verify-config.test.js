@@ -148,6 +148,25 @@ test('checkCaseTypes fails a missing or non-function computeOutcome', async () =
   assert.match(joined(failures), /string-outcome/);
 });
 
+test('checkCaseTypes accepts a selectQuestions function and fails anything else', async () => {
+  const failures = await checkCaseTypes({
+    caseTypes: [
+      demoEntry(demoConfig({ selectQuestions: (/** @type {any} */ q) => q }), {
+        slug: 'selecting',
+        displayName: 'Selecting',
+      }),
+      demoEntry(demoConfig({ selectQuestions: ['q-1'] }), {
+        slug: 'listed-selection',
+        displayName: 'Listed Selection',
+      }),
+    ],
+  });
+
+  assert.equal(failures.length, 1, joined(failures));
+  assert.match(failures[0].message, /selectQuestions/);
+  assert.match(joined(failures), /listed-selection/);
+});
+
 test('checkCaseTypes fails an empty listName and an empty display name', async () => {
   const failures = await checkCaseTypes({
     caseTypes: [
@@ -317,6 +336,26 @@ test('checkCaseTypes fails an unknown key in sections', async () => {
   assert.equal(failures.length, 1);
   assert.match(failures[0].message, /mystery/);
   assert.match(failures[0].message, /sections/);
+});
+
+test('checkCaseTypes refuses a Case Type declaring what a Section may write', async () => {
+  // There is no such descriptor key, and the point is that there never is one
+  // again: the Admin Details Section took its editable fields from Case Type
+  // configuration, so a typo PATCHed a column that did not exist and
+  // `['status']` would have written the Case status past CaseMachine.
+  for (const key of ['editableFields', 'writes', 'writableFields', 'fields']) {
+    const failures = await checkCaseTypes({
+      caseTypes: [
+        demoEntry(
+          demoConfig({ sections: { summary: {}, notes: { [key]: ['notes'] } } })
+        ),
+      ],
+    });
+
+    assert.equal(failures.length, 1, key);
+    assert.match(failures[0].message, new RegExp(`sections\\.notes\\.${key}`));
+    assert.match(failures[0].message, /belongs on its plugin/);
+  }
 });
 
 test('checkCaseTypes accepts omitted sections but requires summary when explicit', async () => {

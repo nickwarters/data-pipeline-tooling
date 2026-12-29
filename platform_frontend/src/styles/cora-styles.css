@@ -402,7 +402,8 @@
   margin-bottom: var(--cora-space-3);
 }
 
-.cora-banner-conflict {
+.cora-banner-conflict,
+.cora-banner-failed {
   background: var(--cora-color-danger-bg);
   color: var(--cora-color-danger);
   border-color: var(--cora-color-danger);
@@ -416,6 +417,10 @@
 .cora-banner-text {
   margin: 0;
   flex: 1;
+}
+
+.cora-banner-failures {
+  padding-left: var(--cora-space-4);
 }
 
 .cora-banner-reload {
@@ -755,6 +760,9 @@
   cursor: pointer;
   text-align: left;
   color: var(--cora-color-on-surface);
+  /* The global button reset is nowrap, which pushed a long Case Type scope off the page. */
+  white-space: normal;
+  line-height: var(--cora-line-height-snug);
 }
 
 [data-cora-root] .cora-kpi-strip .cora-kpi-lane__header:hover {
@@ -768,6 +776,8 @@
 }
 
 [data-cora-root] .cora-kpi-strip .cora-kpi-lane__role {
+  flex: none;
+  white-space: nowrap;
   font-size: var(--cora-font-size-sm);
   font-weight: var(--cora-font-weight-semibold);
   letter-spacing: var(--cora-tracking-wider);
@@ -775,6 +785,9 @@
 }
 
 [data-cora-root] .cora-kpi-strip .cora-kpi-lane__scope {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--cora-color-text-muted);
   font-size: var(--cora-font-size-sm);
   font-weight: normal;
@@ -1413,19 +1426,55 @@
 }
 
 /* The person currently named, with the picker still below it: choosing again
-   is how a wrong choice is corrected. */
+   is how a wrong choice is corrected, and the button inside it clears it. The
+   tighter right padding sits the button's round hover area against the edge. */
 .cora-responsible-party-current {
   display: inline-flex;
   align-items: center;
   gap: var(--cora-space-1);
   margin: 0 0 var(--cora-space-2);
-  padding: var(--cora-space-1) var(--cora-space-3);
+  padding: var(--cora-space-1) var(--cora-space-1) var(--cora-space-1)
+    var(--cora-space-3);
   font-size: var(--cora-font-size-sm);
   font-weight: var(--cora-font-weight-medium);
   color: var(--cora-color-on-surface);
   background: var(--cora-color-surface-2);
   border: 1px solid var(--cora-color-border);
   border-radius: var(--cora-radius-pill, 999px);
+}
+
+/* Inside the pill, the one way back to nobody before the actions are sent.
+   Scoped under [data-cora-root] to out-specify the button reset (0,1,1), which
+   otherwise paints it as a solid accent button, with the reset's hover, active
+   and focus states re-declared so they cannot win it back. The 24px box keeps
+   the minimum target size while the glyph stays small. `min-width` is reset
+   because SharePoint's core styles give every button a 6em minimum width,
+   which the reset never touches and which stretches this circle into a wide
+   oval on a deployed page. */
+[data-cora-root] .cora-responsible-party-clear,
+[data-cora-root] .cora-responsible-party-clear:hover,
+[data-cora-root] .cora-responsible-party-clear:active {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  min-width: 0;
+  height: 24px;
+  margin: calc(-1 * var(--cora-space-1)) 0;
+  padding: 0;
+  font-size: var(--cora-font-size-2xs);
+  font-weight: var(--cora-font-weight-medium);
+  line-height: 1;
+  color: var(--cora-color-text-muted);
+  background: transparent;
+  border: none;
+  border-radius: 50%;
+}
+
+[data-cora-root] .cora-responsible-party-clear:hover,
+[data-cora-root] .cora-responsible-party-clear:focus-visible {
+  color: var(--cora-color-danger);
+  background: var(--cora-color-border);
 }
 
 /* Read-only once the actions are sent: the person named is who they went to. */
@@ -3286,6 +3335,491 @@
   color: var(--cora-color-danger);
   background: var(--cora-color-danger-bg);
   border-radius: var(--cora-radius-sm);
+}
+
+/* Case Support — the Maintainer's lookup, the selected Case's facts, and the
+   support actions offered on it. The search bar wears the Case search's boxes so
+   the two lookups read as one control. */
+
+.cora-case-support-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--cora-space-3);
+  margin-bottom: var(--cora-space-4);
+  padding: var(--cora-space-3) var(--cora-space-4);
+  background: var(--cora-color-surface);
+  border: 1px solid var(--cora-color-border);
+  border-radius: var(--cora-radius-md);
+}
+
+.cora-case-support-field {
+  display: grid;
+  gap: var(--cora-space-1);
+  font-size: var(--cora-font-size-sm);
+  color: var(--cora-color-text-muted);
+}
+
+.cora-case-support-input {
+  font: inherit;
+  padding: var(--cora-space-2) var(--cora-space-3);
+  color: inherit;
+  background: var(--cora-color-surface);
+  border: 1px solid var(--cora-color-border);
+  border-radius: var(--cora-radius-md);
+  transition: border-color var(--cora-duration-fast) var(--cora-easing-standard);
+}
+
+.cora-case-support-input:focus {
+  outline: none;
+  border-color: var(--cora-color-accent);
+  box-shadow: var(--cora-focus-ring);
+}
+
+.cora-case-support-cap,
+.cora-case-support-error {
+  margin: 0 0 var(--cora-space-3);
+  padding: var(--cora-space-2) var(--cora-space-3);
+  font-size: var(--cora-font-size-sm);
+  border-radius: var(--cora-radius-sm);
+}
+
+.cora-case-support-cap {
+  color: var(--cora-color-warning);
+  background: var(--cora-color-warning-bg);
+}
+
+.cora-case-support-error {
+  color: var(--cora-color-danger);
+  background: var(--cora-color-danger-bg);
+}
+
+.cora-case-support-selected {
+  display: grid;
+  gap: var(--cora-space-4);
+}
+
+.cora-case-support-case,
+.cora-case-support-actions,
+.cora-case-support-log {
+  padding: var(--cora-space-3) var(--cora-space-4);
+  background: var(--cora-color-surface);
+  border: 1px solid var(--cora-color-border);
+  border-radius: var(--cora-radius-md);
+}
+
+/* The sections carry their own padding, so a heading's default top margin
+   would only push it away from the border it sits under. */
+.cora-case-support-case h2,
+.cora-case-support-actions h2,
+.cora-case-support-log h2 {
+  margin: 0 0 var(--cora-space-2);
+}
+
+.cora-case-support-case-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--cora-space-3);
+}
+
+.cora-case-support-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--cora-space-1) var(--cora-space-4);
+  margin: var(--cora-space-3) 0 0;
+}
+
+.cora-case-support-facts dt {
+  color: var(--cora-color-text-muted);
+}
+
+.cora-case-support-facts dd {
+  margin: 0;
+}
+
+.cora-case-support-note {
+  margin: 0 0 var(--cora-space-3);
+  font-size: var(--cora-font-size-sm);
+  color: var(--cora-color-text-muted);
+}
+
+.cora-case-support-action-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+  gap: var(--cora-space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cora-case-support-action {
+  display: grid;
+  gap: var(--cora-space-2);
+  align-content: start;
+  justify-items: start;
+  padding: var(--cora-space-3);
+  background: var(--cora-color-surface-2);
+  /* The recessed fill alone is a step of a few shades on the dark surface, so
+     the border is what separates one card from the panel in dark mode. */
+  border: 1px solid var(--cora-color-border);
+  border-radius: var(--cora-radius-md);
+}
+
+.cora-case-support-action h3,
+.cora-case-support-action p {
+  margin: 0;
+}
+
+.cora-case-support-action p {
+  font-size: var(--cora-font-size-sm);
+  color: var(--cora-color-text-muted);
+}
+
+.cora-case-support-log-list {
+  display: grid;
+  gap: var(--cora-space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cora-case-support-log-entry {
+  display: grid;
+  /* A long logged value wraps inside the entry rather than widening the page. */
+  min-width: 0;
+  overflow-wrap: anywhere;
+  gap: var(--cora-space-1);
+  padding: var(--cora-space-2) var(--cora-space-3);
+  border-left: 3px solid var(--cora-color-border-strong);
+}
+
+.cora-case-support-log-entry--not-applied {
+  border-left-color: var(--cora-color-warning);
+}
+
+.cora-case-support-log-entry p,
+.cora-case-support-log-changes {
+  margin: 0;
+}
+
+.cora-case-support-log-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--cora-space-2);
+}
+
+.cora-case-support-log-meta,
+.cora-case-support-log-changes {
+  font-size: var(--cora-font-size-sm);
+  color: var(--cora-color-text-muted);
+}
+
+.cora-case-support-log-badge {
+  padding: 0 var(--cora-space-2);
+  font-size: var(--cora-font-size-sm);
+  color: var(--cora-color-warning);
+  background: var(--cora-color-warning-bg);
+  border-radius: var(--cora-radius-sm);
+}
+
+.cora-case-support-log-changes {
+  padding-left: var(--cora-space-4);
+}
+
+/* The Reassign form takes the actions panel's place while it is open. */
+.cora-case-support-form {
+  display: grid;
+  gap: var(--cora-space-3);
+  padding: var(--cora-space-3) var(--cora-space-4);
+  background: var(--cora-color-surface);
+  border: 1px solid var(--cora-color-border);
+  border-radius: var(--cora-radius-md);
+}
+
+.cora-case-support-form h2,
+.cora-case-support-form .cora-case-support-note,
+.cora-case-support-form .cora-case-support-error {
+  margin: 0;
+}
+
+/* What a Reopen will do to this Case, read before it is confirmed. */
+.cora-case-support-consequences {
+  display: grid;
+  gap: var(--cora-space-1);
+  margin: 0;
+  padding-left: var(--cora-space-4);
+  font-size: var(--cora-font-size-sm);
+}
+
+.cora-case-support-candidates {
+  display: grid;
+  gap: var(--cora-space-1);
+  margin: 0;
+  padding: var(--cora-space-2) var(--cora-space-3);
+  border: 1px solid var(--cora-color-border);
+  border-radius: var(--cora-radius-md);
+}
+
+.cora-case-support-candidates legend {
+  padding: 0 var(--cora-space-1);
+  font-size: var(--cora-font-size-sm);
+  color: var(--cora-color-text-muted);
+}
+
+.cora-case-support-candidate {
+  display: flex;
+  align-items: center;
+  gap: var(--cora-space-2);
+}
+
+.cora-case-support-reason {
+  font: inherit;
+  min-height: 5rem;
+  padding: var(--cora-space-2) var(--cora-space-3);
+  color: var(--cora-color-on-surface);
+  background: var(--cora-color-surface);
+  border: 1px solid var(--cora-color-border);
+  border-radius: var(--cora-radius-md);
+  resize: vertical;
+}
+
+.cora-case-support-reason:focus {
+  outline: none;
+  border-color: var(--cora-color-accent);
+  box-shadow: var(--cora-focus-ring);
+}
+
+.cora-case-support-form-actions {
+  display: flex;
+  gap: var(--cora-space-2);
+}
+
+.cora-case-support-notice {
+  margin: 0;
+  padding: var(--cora-space-2) var(--cora-space-3);
+  font-size: var(--cora-font-size-sm);
+  color: var(--cora-color-success);
+  background: var(--cora-color-success-bg);
+  border-radius: var(--cora-radius-sm);
+}
+
+.cora-case-support-action .cora-case-support-action-blocked {
+  color: var(--cora-color-warning);
+}
+
+/* Access — the Maintainer's roles page. It wears Case Support's look: the same
+   panels, fields and log, with the shared-roles warning on top. */
+
+.cora-access {
+  display: grid;
+  gap: var(--cora-space-4);
+}
+
+.cora-access h1,
+.cora-access h2 {
+  margin: 0;
+}
+
+.cora-access-warning {
+  padding: var(--cora-space-3) var(--cora-space-4);
+  color: var(--cora-color-warning);
+  background: var(--cora-color-warning-bg);
+  border: 1px solid var(--cora-color-warning);
+  border-radius: var(--cora-radius-md);
+}
+
+.cora-access-warning p {
+  margin: 0;
+}
+
+.cora-access-warning p + p {
+  margin-top: var(--cora-space-1);
+}
+
+.cora-access-search,
+.cora-access-person,
+.cora-access-form,
+.cora-access-log,
+.cora-access-holders {
+  display: grid;
+  gap: var(--cora-space-3);
+  padding: var(--cora-space-3) var(--cora-space-4);
+  background: var(--cora-color-surface);
+  border: 1px solid var(--cora-color-border);
+  border-radius: var(--cora-radius-md);
+}
+
+.cora-access-person > *,
+.cora-access-log > *,
+.cora-access-holders > * {
+  margin: 0;
+}
+
+.cora-access-field {
+  display: grid;
+  gap: var(--cora-space-1);
+  font-size: var(--cora-font-size-sm);
+  color: var(--cora-color-text-muted);
+}
+
+.cora-access-input,
+.cora-access-reason {
+  font: inherit;
+  padding: var(--cora-space-2) var(--cora-space-3);
+  color: var(--cora-color-on-surface);
+  background: var(--cora-color-surface);
+  border: 1px solid var(--cora-color-border);
+  border-radius: var(--cora-radius-md);
+  transition: border-color var(--cora-duration-fast) var(--cora-easing-standard);
+}
+
+.cora-access-reason {
+  min-height: 5rem;
+  resize: vertical;
+}
+
+.cora-access-input:focus,
+.cora-access-reason:focus {
+  outline: none;
+  border-color: var(--cora-color-accent);
+  box-shadow: var(--cora-focus-ring);
+}
+
+.cora-access-note,
+.cora-access-blocked,
+.cora-access-error,
+.cora-access-notice {
+  margin: 0;
+  font-size: var(--cora-font-size-sm);
+}
+
+.cora-access-note {
+  color: var(--cora-color-text-muted);
+}
+
+.cora-access-blocked {
+  color: var(--cora-color-warning);
+}
+
+.cora-access-error,
+.cora-access-notice {
+  padding: var(--cora-space-2) var(--cora-space-3);
+  border-radius: var(--cora-radius-sm);
+}
+
+.cora-access-error {
+  color: var(--cora-color-danger);
+  background: var(--cora-color-danger-bg);
+}
+
+.cora-access-notice {
+  color: var(--cora-color-success);
+  background: var(--cora-color-success-bg);
+}
+
+.cora-access-role-list,
+.cora-access-log-list,
+.cora-access-holder-list {
+  display: grid;
+  gap: var(--cora-space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Role tiles fill the row, as many as fit, so a person's roles read at a glance. */
+.cora-access-role-list {
+  grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
+  gap: var(--cora-space-2);
+}
+
+.cora-access-role {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--cora-space-1);
+  padding: var(--cora-space-2) var(--cora-space-3);
+  font-size: var(--cora-font-size-sm);
+  background: var(--cora-color-surface-2);
+  /* The recessed fill alone is a few shades on the dark surface, so the border separates the card. */
+  border: 1px solid var(--cora-color-border);
+  border-radius: var(--cora-radius-md);
+}
+
+.cora-access-role--incomplete {
+  border-color: var(--cora-color-warning);
+}
+
+.cora-access-role p {
+  margin: 0;
+}
+
+/* Actions sit on the tile's bottom edge, so tiles in a row line their buttons up. */
+.cora-access-role .cora-access-role-actions {
+  margin-top: auto;
+  padding-top: var(--cora-space-1);
+}
+
+.cora-access-role-heading,
+.cora-access-log-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--cora-space-2);
+}
+
+.cora-access-role-actions,
+.cora-access-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--cora-space-2);
+}
+
+.cora-access-badge {
+  padding: 0 var(--cora-space-2);
+  font-size: var(--cora-font-size-sm);
+  color: var(--cora-color-warning);
+  background: var(--cora-color-warning-bg);
+  border-radius: var(--cora-radius-sm);
+}
+
+.cora-access-log-entry {
+  display: grid;
+  gap: var(--cora-space-1);
+  padding: var(--cora-space-2) var(--cora-space-3);
+  border-left: 3px solid var(--cora-color-border-strong);
+}
+
+.cora-access-log-entry--failed {
+  border-left-color: var(--cora-color-warning);
+}
+
+.cora-access-log-entry p {
+  margin: 0;
+}
+
+.cora-access-log-meta {
+  font-size: var(--cora-font-size-sm);
+  color: var(--cora-color-text-muted);
+}
+
+.cora-access-holder {
+  padding: var(--cora-space-2) var(--cora-space-3);
+  background: var(--cora-color-surface-2);
+  border: 1px solid var(--cora-color-border);
+  border-radius: var(--cora-radius-md);
+}
+
+.cora-access-holder summary {
+  cursor: pointer;
+}
+
+.cora-access-holder-list {
+  margin-top: var(--cora-space-2);
+  gap: var(--cora-space-1);
 }
 
 /* ── My Stats ───────────────────────────────────────────────────────────── */

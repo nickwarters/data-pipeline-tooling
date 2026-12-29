@@ -123,10 +123,19 @@ Three consequences worth stating plainly:
   because the watermark is not advanced, the next run fails at the same place.
   `sharepoint_cases` shipped that way: its baseline declared `case_version` and
   none of the seven Detail Tables beside it.
-- **A missing *column* still reads poorly.** A missing table names itself; a
-  column the migration forgot surfaces as SQLite's raw `no such column`. That is
-  decision 4 of the epic — fail fast, and do not pay for a pre-write column check
-  on every run — not an oversight.
+- **A missing *column* is reported after the fact, not before it.** Decision 4
+  of the epic stands — no Writer reads the target's column set on the happy path,
+  because that would cost a `PRAGMA` on every run to catch something that only
+  happens right after a schema change. What has changed is what an operator
+  *reads*: SQLite's raw complaint (or, through pandas, the bare `Execution
+  failed` that hides it) is translated on the way out of the write into a
+  `MissingColumnError` — an expected failure, categorised `config`, naming the
+  table, the database, the columns the table does hold, and the command that
+  would declare the one it does not. Every other SQLite write failure — a locked
+  database, a path that will not open — becomes a `SqliteWriteError` categorised
+  `operational`, so a failed write reaches the operator through
+  `format_failure` like every other expected failure instead of as a traceback
+  ([resolving-a-failed-run.md](resolving-a-failed-run.md)).
 
 One piece of Python-side DDL deliberately survives this ticket: the additive
 `ALTER TABLE … ADD COLUMN` that widens a pre-provenance-column table so an
@@ -163,10 +172,21 @@ runner = MigrationRunner(
     migrations_directory("sharepoint_cases", "silver"),
 )
 
-runner.pending()   # -> [Migration, ...]  what apply() would do; writes nothing
-runner.apply()     # -> [Migration, ...]  what it did, in order
-runner.applied()   # -> [AppliedMigration, ...]  the ledger's contents
+runner.pending()     # -> [Migration, ...]  what apply() would do; writes nothing
+runner.apply()       # -> [Migration, ...]  what it did, in order
+runner.apply_each()  # -> Iterator[Migration]  the same, yielding each as it commits
+runner.applied()     # -> [AppliedMigration, ...]  the ledger's contents
 ```
+
+`apply` is `apply_each` drained to a list. The iterator form is what the
+operator CLI reports from: a migration is yielded only once its ledger row is
+in, so a caller printing as it goes never announces a file that then fails. It
+holds one connection open across the batch, so drain it rather than abandoning
+it part-way. A file whose SQL will not run raises `MigrationFailed` — a
+`MigrationError` that also carries the `migration` and SQLite's `reason`
+separately from its message, so a report can put the reason beside the file's
+name; the set-level faults (a misnamed file, a duplicate version, an edited
+applied file) raise the base `MigrationError`.
 
 `pending` is separate from `apply` so an operator can be told what is
 outstanding without anything being written — no transaction, no database file
@@ -283,8 +303,9 @@ dataclass without a migration beside it?* Two things to know when answering that
 
 ## Which subjects are under migration control
 
-Five, today: `sharepoint_cases`, `reviewer_activity`, `notifications`,
-`cora_platform_metric` and `pipeline_run_metric`.
+`sharepoint_cases`, `case_support_log`, `cora_access_log`, `reviewer_activity`,
+`notifications`, `cora_platform_metric`, `pipeline_run_metric` and
+`selection_output`.
 Everything else under `pipelines/` is a demonstration or example that only ever
 writes into a `tmp_path` inside tests, and keeps implicit table creation.
 
