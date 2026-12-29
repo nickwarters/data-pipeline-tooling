@@ -273,7 +273,10 @@ Deliverables and SQLite tables:
   `InsertOrIgnore` would silently drop rows for constraint breaches having
   nothing to do with duplicate identity. Physical uniqueness on the target is
   not required: the single-writer rule plus the Writer's one transaction is the
-  boundary today.
+  boundary today. **An index on `key_columns` is**, in practice: every incoming
+  row is looked up in the target by key, twice, so without one each row reads
+  the whole table and every load is slower than the last. Declare it in the
+  target's migration (`CREATE INDEX "idx_<table>_key" ON ...`).
 
 The file Writers accept `Refresh()`, `AccumulateByRun(...)`, and `InsertOrIgnore()`
 strategies: `Refresh()` overwrites the file; `AccumulateByRun(...)` reads any

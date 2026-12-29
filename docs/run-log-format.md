@@ -259,15 +259,23 @@ is the right-hand side of the correct catch-up — discovered artifacts minus
 artifacts already successfully processed; the watermark form remains the
 older idiom for the common case where nothing arrives late.
 
-Neither method is backed by an index; each reads the whole table. The reads
-that are indexed are `latest_run_per_pipeline` and `latest_run`, which answer
-`cli status`: unindexed, they reread the whole history once per run, taking
-minutes on a long-lived registry and holding off every writer meanwhile. The
-index (`idx_run_records_latest_run`) is **partial**, covering only the
-`step = 'run'` summaries, because the write path is a shared-drive SQLite file
-with an exclusive lock and WAL unavailable: one entry per run keeps ingest
-cheap where one per step would not. The other `step_address` reads are still
-scans.
+Neither method is backed by an index; each reads the whole table. Two kinds of
+read are indexed, because unindexed they reread the entire history, over the
+share, many times:
+
+- `latest_success` for a pipeline address (`idx_run_records_run_summary`). Every
+  declared upstream asks it once per run, so a downstream with four upstreams
+  read the history four times before starting. A `latest_success` for a *step*
+  address is still a scan.
+- `latest_run_per_pipeline` and `latest_run`, which answer `cli status`
+  (`idx_run_records_latest_run`). They reread the history once per run ever
+  recorded, taking minutes on a long-lived registry and holding off every writer
+  meanwhile.
+
+Both indexes are **partial**, covering only the `step = 'run'` summaries, and
+that is deliberate — the write path is a shared-drive SQLite file with an
+exclusive lock and WAL unavailable. One entry per run keeps ingest cheap, where
+one entry per step roughly tripled it at 600,000 records.
 
 The runner adds one domain-level opt-in step before a handler executes:
 `freshness`. It is emitted for a downstream Pipeline that declares an upstream
@@ -377,8 +385,8 @@ returns the names it added. A database written before `committed`, `step_address
 `logical_run_id`, `profile` or `data_locations` existed therefore keeps ingesting, and its older
 rows read back with those fields empty. `tools.orchestration`'s decision store
 uses the same helper over its own separate declaration — shared machinery, two
-distinct contracts. The latest-run index is built the same way, on the first
-open of a file that lacks it. That one open reads the whole table and takes the
+distinct contracts. The two run-summary indexes are built the same way, on the first
+open of a file that lacks them. That one open reads the whole table and takes the
 write lock, so on a large registry make it a quiet moment (`python -m cli
 status` is enough) rather than the middle of a busy schedule.
 

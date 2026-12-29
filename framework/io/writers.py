@@ -1019,7 +1019,10 @@ class SqliteAppendOnlyWriter:
     Physical uniqueness on the target is **not** required: the repository's
     single-writer rule plus this Writer's one transaction is the boundary
     today, and a later schema migration can add a UNIQUE constraint without
-    changing these semantics.
+    changing these semantics. An **index** on the key columns is a different
+    matter: steps 4 and 6 look every staged row up in the target by key, so
+    without one each incoming row reads the whole table. The target's migration
+    declares it; this Writer never creates one.
     """
 
     def __init__(
