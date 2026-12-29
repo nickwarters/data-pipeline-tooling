@@ -1,11 +1,49 @@
 // @ts-check
+import { failureOf, isConnectionFailure } from './save-failure.js';
+
 /** @typedef {import('../sharepoint-client.js').SharePointClient} SharePointClient */
 /** @typedef {import('../sharepoint-client.js').CaseRow} CaseRow */
 /** @typedef {import('../sharepoint-client.js').Answer} Answer */
 /** @typedef {import('../sharepoint-client.js').PatchResult} PatchResult */
 /** @typedef {import('../sharepoint-client.js').CaseListOptions} CaseListOptions */
+/** @typedef {import('./save-failure.js').SaveFailure} SaveFailure */
 
-/** @typedef {'saved' | 'saving' | 'reconnecting' | 'conflict'} SaveStatus */
+/**
+ * Highest precedence first when the queue settles: conflict, failed,
+ * reconnecting, saving.
+ *
+ * @typedef {'saved' | 'saving' | 'reconnecting' | 'failed' | 'conflict'} SaveStatus
+ */
+
+/**
+ * A write the queue gave up on. It does not know the prior value: a page that
+ * showed the new one optimistically keeps its own to restore.
+ *
+ * @typedef {{
+ * caseId: string,
+ * fields: string[],
+ * failure: SaveFailure
+ * }} SaveFailureNotice
+ */
+
+/**
+ * @typedef {{
+ * failures: SaveFailureNotice[],
+ * longOutage: boolean
+ * }} SaveStatusDetail
+ */
+
+/** Enough to ride out a blip, not to retry a doomed write while the tab is open. */
+const UNKNOWN_EXTRA_ATTEMPTS = 2;
+
+/**
+ * @typedef {{
+ * connectionFailures: number,
+ * unknownRetries: number,
+ * reconnecting: boolean,
+ * longOutage: boolean
+ * }} FlushProgress
+ */
 
 /**
  * @typedef {{
@@ -54,8 +92,13 @@ export class SaveQueue {
     this._state = {};
     /** @type {SaveStatus} */
     this._status = 'saved';
-    /** @type {Set<(status: SaveStatus) => void>} */
+    /** @type {Set<(status: SaveStatus, detail: SaveStatusDetail) => void>} */
     this._statusListeners = new Set();
+    /** @type {SaveFailureNotice[]} */
+    this._failures = [];
+    this._reconnecting = 0;
+    /** Reconnecting flushes that have outlasted the whole backoff schedule. */
+    this._longOutages = 0;
     /** @type {Set<() => void>} */
     this._idleWaiters = new Set();
   }
@@ -70,30 +113,48 @@ export class SaveQueue {
    * current status and again after each transition, including a transition to
    * the status it already holds.
    *
-   * @param {(status: SaveStatus) => void} listener
+   * @param {(status: SaveStatus, detail: SaveStatusDetail) => void} listener
    * @returns {() => void}
    */
   subscribeStatus(listener) {
     this._statusListeners.add(listener);
-    listener(this._status);
+    listener(this._status, this._detail());
     return () => this._statusListeners.delete(listener);
   }
 
+  /** @returns {SaveStatusDetail} */
+  _detail() {
+    return {
+      failures: [...this._failures],
+      longOutage: this._longOutages > 0,
+    };
+  }
+
   /**
-   * Set the status and notify. Notification is unconditional — a transition to
-   * the status already held still fires, which is what the retry path relies on
-   * to re-announce 'reconnecting' on each attempt.
+   * Set the status and notify. A recorded failure outranks everything but a
+   * conflict, and a lost connection is not hidden by a newer write starting
+   * behind it. Notification is unconditional — a transition to the status
+   * already held still fires, which is what the retry path relies on to
+   * re-announce 'reconnecting' on each attempt.
    *
    * Iterates a copy, and re-checks membership, so a listener that unsubscribes
    * during notification is not called afterwards.
    *
-   * @param {SaveStatus} status
+   * @param {SaveStatus} activity
    * @returns {void}
    */
-  _setStatus(status) {
+  _setStatus(activity) {
+    let status = activity;
+    if (status !== 'conflict') {
+      if (this._failures.length > 0) status = 'failed';
+      else if (status === 'saving' && this._reconnecting > 0) {
+        status = 'reconnecting';
+      }
+    }
     this._status = status;
+    const detail = this._detail();
     for (const listener of [...this._statusListeners]) {
-      if (this._statusListeners.has(listener)) listener(status);
+      if (this._statusListeners.has(listener)) listener(status, detail);
     }
   }
 
@@ -158,7 +219,8 @@ export class SaveQueue {
 
   /**
    * Immediately flush all debounced writes for a Case and wait until they have
-   * persisted. Returns false if a conflict or missing Case prevents persistence.
+   * persisted. Returns false if a conflict or missing Case prevents persistence,
+   * or if a write for the Case was given up on (completing over it would lose it).
    * @param {string} caseId
    * @returns {Promise<boolean>}
    */
@@ -176,10 +238,10 @@ export class SaveQueue {
     if (!existingResults.every(Boolean)) return false;
 
     for (const [, pending] of pendingEntries) {
-      const flushed = await this._flush(caseId, pending.value, 0);
+      const flushed = await this._flush(caseId, pending.value);
       if (!flushed) return false;
     }
-    return this._status !== 'conflict';
+    return this._status !== 'conflict' && !this._hasFailure(caseId);
   }
 
   /**
@@ -233,7 +295,7 @@ export class SaveQueue {
       value: fields,
       timerId: this._setTimer(() => {
         delete state.pending[pendingKey];
-        this._flush(caseId, fields, 0);
+        this._flush(caseId, fields);
       }, this._debounceMs),
     };
 
@@ -243,14 +305,22 @@ export class SaveQueue {
   /**
    * @param {string} caseId
    * @param {Partial<CaseRow>} fields
-   * @param {number} retryIdx
    * @returns {Promise<boolean>}
    */
-  async _flush(caseId, fields, retryIdx) {
+  async _flush(caseId, fields) {
     const state = this._ensureState(caseId);
-    const flush = this._flushAttempt(caseId, fields, retryIdx).finally(() => {
+    /** @type {FlushProgress} */
+    const progress = {
+      connectionFailures: 0,
+      unknownRetries: 0,
+      reconnecting: false,
+      longOutage: false,
+    };
+    const flush = this._flushAttempt(caseId, fields, progress).finally(() => {
       state.inFlight.delete(flush);
-      this._markSavedIfIdle();
+      if (progress.reconnecting) this._reconnecting--;
+      if (progress.longOutage) this._longOutages--;
+      this._settle();
     });
     state.inFlight.add(flush);
     return await flush;
@@ -259,10 +329,10 @@ export class SaveQueue {
   /**
    * @param {string} caseId
    * @param {Partial<CaseRow>} fields
-   * @param {number} retryIdx
+   * @param {FlushProgress} progress
    * @returns {Promise<boolean>}
    */
-  async _flushAttempt(caseId, fields, retryIdx) {
+  async _flushAttempt(caseId, fields, progress) {
     const state = this._state[caseId];
     if (!state) return true;
 
@@ -286,30 +356,111 @@ export class SaveQueue {
           ? { ...result.data.answers }
           : state.baselineAnswers;
       }
-      this._markSavedIfIdle();
+      this._clearFailures(caseId, Object.keys(fields));
       return true;
     }
 
     if (result.status === 412) {
-      return await this._handle412(caseId, fields, retryIdx);
+      return await this._handle412(caseId, fields, progress);
     }
 
-    const delay =
-      this._backoffSchedule[
-        Math.min(retryIdx, this._backoffSchedule.length - 1)
-      ];
-    this._setStatus('reconnecting');
-    await this._sleep(delay);
-    return await this._flushAttempt(caseId, fields, retryIdx + 1);
+    const failure = failureOf(result);
+
+    if (isConnectionFailure(failure)) {
+      const delay =
+        this._backoffSchedule[
+          Math.min(
+            progress.connectionFailures,
+            this._backoffSchedule.length - 1
+          )
+        ];
+      // Past the schedule's end the connection has been gone about a minute:
+      // time to suggest checking it.
+      if (
+        progress.connectionFailures >= this._backoffSchedule.length &&
+        !progress.longOutage
+      ) {
+        progress.longOutage = true;
+        this._longOutages++;
+      }
+      progress.connectionFailures++;
+      if (!progress.reconnecting) {
+        progress.reconnecting = true;
+        this._reconnecting++;
+      }
+      this._setStatus('reconnecting');
+      await this._sleep(delay);
+      return await this._flushAttempt(caseId, fields, progress);
+    }
+
+    if (
+      failure.reason === 'unknown' &&
+      progress.unknownRetries < UNKNOWN_EXTRA_ATTEMPTS
+    ) {
+      const delay =
+        this._backoffSchedule[
+          Math.min(progress.unknownRetries, this._backoffSchedule.length - 1)
+        ];
+      progress.unknownRetries++;
+      await this._sleep(delay);
+      return await this._flushAttempt(caseId, fields, progress);
+    }
+
+    this._recordFailure(caseId, fields, failure);
+    return false;
   }
 
   /**
    * @param {string} caseId
    * @param {Partial<CaseRow>} fields
-   * @param {number} retryIdx
+   * @param {SaveFailure} failure
+   */
+  _recordFailure(caseId, fields, failure) {
+    const names = Object.keys(fields);
+    this._failures = this._failures.filter(
+      (notice) => !this._overlaps(notice, caseId, names)
+    );
+    this._failures.push({ caseId, fields: names, failure });
+  }
+
+  /**
+   * @param {string} caseId
+   * @param {string[]} names
+   */
+  _clearFailures(caseId, names) {
+    this._failures = this._failures.filter(
+      (notice) => !this._overlaps(notice, caseId, names)
+    );
+  }
+
+  /**
+   * @param {SaveFailureNotice} notice
+   * @param {string} caseId
+   * @param {string[]} names
+   * @returns {boolean}
+   */
+  _overlaps(notice, caseId, names) {
+    return (
+      notice.caseId === caseId &&
+      notice.fields.some((field) => names.includes(field))
+    );
+  }
+
+  /**
+   * @param {string} caseId
+   * @returns {boolean}
+   */
+  _hasFailure(caseId) {
+    return this._failures.some((notice) => notice.caseId === caseId);
+  }
+
+  /**
+   * @param {string} caseId
+   * @param {Partial<CaseRow>} fields
+   * @param {FlushProgress} progress
    * @returns {Promise<boolean>}
    */
-  async _handle412(caseId, fields, retryIdx) {
+  async _handle412(caseId, fields, progress) {
     const state = this._state[caseId];
     const fresh = await this._client.getCase(caseId, state.opts);
 
@@ -328,7 +479,7 @@ export class SaveQueue {
 
     state.etag = fresh.etag;
     state.baselineAnswers = fresh.answers ? { ...fresh.answers } : null;
-    return await this._flushAttempt(caseId, fields, retryIdx);
+    return await this._flushAttempt(caseId, fields, progress);
   }
 
   _hasWork() {
@@ -338,8 +489,18 @@ export class SaveQueue {
     );
   }
 
-  _markSavedIfIdle() {
-    if (this._hasWork()) return;
+  /**
+   * A flush has ended. Idle waiters are released even after a write the queue
+   * gave up on: waiting on it forever helps nobody.
+   */
+  _settle() {
+    if (this._hasWork()) {
+      if (this._status === 'conflict') return;
+      const next = this._reconnecting > 0 ? 'reconnecting' : 'saving';
+      const effective = this._failures.length > 0 ? 'failed' : next;
+      if (effective !== this._status) this._setStatus(next);
+      return;
+    }
     if (this._status !== 'conflict') {
       this._setStatus('saved');
     }
