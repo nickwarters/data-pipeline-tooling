@@ -410,7 +410,14 @@
  */
 
 /**
- * @typedef {{ ok: boolean, status: number, data?: CaseRow }} PatchResult
+ * `failure` is absent when the client could not tell why; classify from `status`.
+ *
+ * @typedef {{
+ * ok: boolean,
+ * status: number,
+ * data?: CaseRow,
+ * failure?: import('./services/save-failure.js').SaveFailure
+ * }} PatchResult
  */
 
 /**

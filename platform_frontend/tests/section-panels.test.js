@@ -93,6 +93,10 @@ test('plugins own completion on Summary and Void on Case Details', () => {
   const route = {
     activeTab: 'summary',
     saveStatus: 'saved',
+    saveFailures: [],
+    saveLongOutage: false,
+    responsiblePartyBeforePick: null,
+    actionFailure: null,
     sections: {},
     conversationHidden: true,
     voidPanelOpen: false,
@@ -114,6 +118,7 @@ test('plugins own completion on Summary and Void on Case Details', () => {
     captureEdited: () => {},
     requestCaptureSearch: () => {},
     selectResponsibleParty: () => {},
+    clearResponsibleParty: () => {},
     requestResponsiblePartySearch: () => {},
     appeals: /** @type {any} */ ({}),
     onComplete: () => {},

@@ -260,21 +260,15 @@ is the right-hand side of the correct catch-up — discovered artifacts minus
 artifacts already successfully processed; the watermark form remains the
 older idiom for the common case where nothing arrives late.
 
-Neither method is backed by an index of its own. The registry has one index,
-`run_records_by_pipeline_time` on `(step, pipeline, timestamp)`, for "latest
-run of each pipeline" (`latest_run_per_pipeline`, behind `cli status`). Without
-it that correlated lookup rescanned the table once per run summary: on a
-synthetic year of 100 daily pipelines it ran for over 15 minutes, and 0.04 s
-with the index. The write path is a shared-drive SQLite file that inserts
-row-by-row under an exclusive lock with WAL unavailable, so an index has a cost
-there: about 8 µs more per inserted record, measured, against a day's ~1,200.
-`CREATE INDEX IF NOT EXISTS` runs on every open; once the index exists it is a
-no-op that takes no write lock, so a current file still opens without one. The
-**first** open after deploying it is the exception: it scans the whole table
-and builds the index under the exclusive write lock, and any concurrent writer
-waits on the 5 s busy timeout and can fail with "database is locked" if the
-build runs longer on a slow share — so deploy it with the orchestrator idle.
-It changes no on-disk record format.
+Neither method is backed by an index; each reads the whole table. The reads
+that are indexed are `latest_run_per_pipeline` and `latest_run`, which answer
+`cli status`: unindexed, they reread the whole history once per run, taking
+minutes on a long-lived registry and holding off every writer meanwhile. The
+index (`idx_run_records_latest_run`) is **partial**, covering only the
+`step = 'run'` summaries, because the write path is a shared-drive SQLite file
+with an exclusive lock and WAL unavailable: one entry per run keeps ingest
+cheap where one per step would not. The other `step_address` reads are still
+scans.
 
 The runner adds one domain-level opt-in step before a handler executes:
 `freshness`. It is emitted for a downstream Pipeline that declares an upstream
@@ -389,5 +383,8 @@ goes straight to `run_records` (the `pipeline_run_metric` pipeline's
 rotated away; it does not create a registry where none exists.
 `tools.orchestration`'s decision store
 uses the same helper over its own separate declaration — shared machinery, two
-distinct contracts.
+distinct contracts. The latest-run index is built the same way, on the first
+open of a file that lacks it. That one open reads the whole table and takes the
+write lock, so on a large registry make it a quiet moment (`python -m cli
+status` is enough) rather than the middle of a busy schedule.
 
