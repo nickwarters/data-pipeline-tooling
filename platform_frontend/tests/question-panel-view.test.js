@@ -138,12 +138,223 @@ test('Questions view renders category headings above their Question Groups when 
     props({ catalogue, questions: catalogue })
   );
   const categories = Array.from(
-    node.querySelectorAll('.cora-question-category-heading')
+    node.querySelectorAll('.cora-question-category-name')
   );
   assert.deepEqual(
     categories.map((el) => el.textContent),
     ['Onboarding', 'Exit']
   );
+});
+
+/** @returns {QuestionDefinition[]} */
+function categorisedCatalogue() {
+  return [
+    { ...question('q1', 'Identity'), category: 'Onboarding' },
+    { ...question('q2', 'Conduct'), category: 'Onboarding' },
+    { ...question('q3', 'Closure'), category: 'Exit' },
+  ];
+}
+
+/** @param {any} root @param {string} category */
+function categoryBlock(root, category) {
+  return Array.from(root.querySelectorAll('.cora-question-category')).find(
+    (el) => /** @type {any} */ (el).getAttribute('data-category') === category
+  );
+}
+
+test('each Category heading is a disclosure button that reports a toggle and its progress', () => {
+  const catalogue = categorisedCatalogue();
+  /** @type {Array<[string[], boolean]>} */
+  const toggles = [];
+  const node = createQuestionPanelView().view(
+    props({
+      catalogue,
+      questions: catalogue,
+      answers: { q1: { value: 'Yes' }, q2: { value: 'No' } },
+      onCollapseCategories: (
+        /** @type {string[]} */ categories,
+        /** @type {boolean} */ collapsed
+      ) => toggles.push([categories, collapsed]),
+    })
+  );
+
+  const onboarding = getByRole(node, 'button', {
+    name: 'Onboarding 2/2 answered',
+  });
+  assert.equal(onboarding.getAttribute('aria-expanded'), 'true');
+  const body = /** @type {HTMLElement | null} */ (
+    node.querySelector(`#${onboarding.getAttribute('aria-controls')}`)
+  );
+  assert.ok(body, 'the toggle names the body it discloses');
+  assert.equal(body.hidden, false);
+  assert.equal(findAllByClass(body, 'cora-question-card').length, 2);
+  assert.ok(
+    findAllByClass(node, 'cora-question-category-count complete').length === 1,
+    'only the fully answered Category reads as complete'
+  );
+
+  fireEvent(onboarding, 'click');
+  assert.deepEqual(toggles, [[['Onboarding'], true]]);
+});
+
+test('a collapsed Category keeps its cards mounted but hidden, and its toggle offers to expand', () => {
+  const catalogue = categorisedCatalogue();
+  /** @type {Array<[string[], boolean]>} */
+  const toggles = [];
+  const node = createQuestionPanelView().view(
+    props({
+      catalogue,
+      questions: catalogue,
+      collapsedCategories: { Onboarding: true },
+      onCollapseCategories: (
+        /** @type {string[]} */ categories,
+        /** @type {boolean} */ collapsed
+      ) => toggles.push([categories, collapsed]),
+    })
+  );
+
+  const onboarding = categoryBlock(node, 'Onboarding');
+  const toggle = onboarding.querySelector('.cora-question-category-toggle');
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  const body = onboarding.querySelector('.cora-question-category-body');
+  assert.equal(body.hidden, true);
+  assert.equal(findAllByClass(body, 'cora-question-card').length, 2);
+  assert.equal(
+    categoryBlock(node, 'Exit').querySelector('.cora-question-category-body')
+      .hidden,
+    false,
+    'collapsing one Category leaves the others open'
+  );
+
+  fireEvent(toggle, 'click');
+  assert.deepEqual(toggles, [[['Onboarding'], false]]);
+});
+
+test('Expand all and Collapse all act on every Category and disable when there is nothing to do', () => {
+  const catalogue = categorisedCatalogue();
+  /** @type {Array<[string[], boolean]>} */
+  const toggles = [];
+  /** @param {Record<string, boolean>} collapsedCategories */
+  const viewWith = (collapsedCategories) =>
+    createQuestionPanelView().view(
+      props({
+        catalogue,
+        questions: catalogue,
+        collapsedCategories,
+        onCollapseCategories: (
+          /** @type {string[]} */ categories,
+          /** @type {boolean} */ collapsed
+        ) => toggles.push([categories, collapsed]),
+      })
+    );
+
+  const open = viewWith({});
+  assert.equal(
+    getByRole(open, 'button', { name: 'Expand all' }).disabled,
+    true
+  );
+  fireEvent(getByRole(open, 'button', { name: 'Collapse all' }), 'click');
+
+  const folded = viewWith({ Onboarding: true, Exit: true });
+  assert.equal(
+    getByRole(folded, 'button', { name: 'Collapse all' }).disabled,
+    true
+  );
+  fireEvent(getByRole(folded, 'button', { name: 'Expand all' }), 'click');
+
+  assert.deepEqual(toggles, [
+    [['Onboarding', 'Exit'], true],
+    [['Onboarding', 'Exit'], false],
+  ]);
+});
+
+test('a bank with no Categories offers no collapse controls', () => {
+  const node = createQuestionPanelView().view(props());
+  assert.equal(node.querySelector('.cora-question-category-toggle'), null);
+  assert.equal(node.querySelector('.cora-question-category-toolbar'), null);
+  assert.equal(findAllByClass(node, 'cora-question-card').length, 2);
+});
+
+test('jumping to a Question Group inside a collapsed Category opens it before scrolling', () => {
+  const catalogue = categorisedCatalogue();
+  /** @type {string[]} */
+  const events = [];
+  const node = createQuestionPanelView().view(
+    props({
+      catalogue,
+      questions: catalogue,
+      collapsedCategories: { Exit: true },
+      onCollapseCategories: (
+        /** @type {string[]} */ categories,
+        /** @type {boolean} */ collapsed
+      ) => events.push(`${collapsed ? 'collapse' : 'expand'} ${categories}`),
+    })
+  );
+  const closure = /** @type {any} */ (
+    node.querySelector('[data-qgroup="Closure"]')
+  );
+  closure.scrollIntoView = () => events.push('scroll Closure');
+  const identity = /** @type {any} */ (
+    node.querySelector('[data-qgroup="Identity"]')
+  );
+  identity.scrollIntoView = () => events.push('scroll Identity');
+
+  const rows = node.querySelectorAll('.cora-group-progress-row');
+  fireEvent(rows[2], 'click');
+  fireEvent(rows[0], 'click');
+
+  assert.deepEqual(events, [
+    'expand Exit',
+    'scroll Closure',
+    'scroll Identity',
+  ]);
+});
+
+test('jumping to the next unanswered question opens the collapsed Category holding it', () => {
+  const catalogue = categorisedCatalogue();
+  /** @type {string[]} */
+  const events = [];
+  const node = createQuestionPanelView().view(
+    props({
+      catalogue,
+      questions: catalogue,
+      answers: { q1: { value: 'Yes' }, q2: { value: 'No' } },
+      collapsedCategories: { Onboarding: true, Exit: true },
+      onCollapseCategories: (
+        /** @type {string[]} */ categories,
+        /** @type {boolean} */ collapsed
+      ) => events.push(`${collapsed ? 'collapse' : 'expand'} ${categories}`),
+    })
+  );
+  const unanswered = /** @type {any} */ (
+    node.querySelector('[data-unanswered="true"]')
+  );
+  unanswered.scrollIntoView = () => events.push('scroll q3');
+
+  fireEvent(node.querySelector('.cora-jump-unanswered-btn'), 'click');
+  assert.deepEqual(events, ['expand Exit', 'scroll q3']);
+});
+
+test('the progress rail still jumps to a Question Group after the panel has re-rendered', () => {
+  const questionsView = createQuestionPanelView();
+  const container = document.createElement('div');
+  render(container, questionsView.view(props()));
+  // A second render patches the mounted panel in place and throws its fresh
+  // copy away, so the jump has to find the heading that is actually mounted.
+  render(
+    container,
+    questionsView.view(props({ answers: { q1: { value: 'Yes' } } }))
+  );
+
+  const mounted = /** @type {any} */ (
+    container.querySelector('[data-qgroup="Conduct"]')
+  );
+  let scrolled = false;
+  mounted.scrollIntoView = () => {
+    scrolled = true;
+  };
+  fireEvent(container.querySelectorAll('.cora-group-progress-row')[1], 'click');
+  assert.equal(scrolled, true);
 });
 
 test('Questions view stacks only sentence-length single-choice and Outcome options', () => {

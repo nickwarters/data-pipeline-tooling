@@ -177,3 +177,63 @@ test('QuestionsPlugin view throws when actions.questionsView is missing or inval
     /QuestionsPlugin requires actions\.questionsView with a view method/
   );
 });
+
+/** @param {any} sectionState @param {string[]} categories @param {boolean} collapsed */
+function collapse(sectionState, categories, collapsed) {
+  /** @type {any[]} */
+  const dispatched = [];
+  const actions = QuestionsPlugin.createActions({
+    dispatch: (action) => dispatched.push(action),
+    sectionId: QuestionsPlugin.id,
+    persist() {},
+    persistBlob() {},
+  });
+  actions.collapseCategories(categories, collapsed);
+  return dispatched.reduce(
+    (state, action) => QuestionsPlugin.reduce(state, action),
+    sectionState
+  );
+}
+
+test('QuestionsPlugin folds and opens Categories in its own slice', () => {
+  const folded = collapse(undefined, ['Onboarding', 'Exit'], true);
+  assert.deepEqual(folded, {
+    collapsedCategories: { Onboarding: true, Exit: true },
+  });
+
+  const opened = collapse(folded, ['Exit'], false);
+  assert.deepEqual(opened, { collapsedCategories: { Onboarding: true } });
+});
+
+test('QuestionsPlugin returns its slice unchanged when a fold changes nothing', () => {
+  const folded = collapse(undefined, ['Onboarding'], true);
+  assert.equal(collapse(folded, ['Onboarding'], true), folded);
+  assert.equal(collapse(folded, ['Exit'], false), folded);
+  assert.equal(
+    QuestionsPlugin.reduce(folded, { type: 'someone-else/acted' }),
+    folded
+  );
+});
+
+test('QuestionsPlugin view hands its slice and its collapse action to the Questions view', () => {
+  /** @type {any} */
+  let seen = null;
+  const collapseCategories = () => {};
+  QuestionsPlugin.view(
+    /** @type {any} */ ({
+      snapshot: { access: { questions: 'edit' }, config: {} },
+      sectionState: { collapsedCategories: { Exit: true } },
+      actions: {
+        questionsView: {
+          view: (/** @type {any} */ args) => {
+            seen = args;
+            return document.createElement('div');
+          },
+        },
+        questions: { collapseCategories },
+      },
+    })
+  );
+  assert.deepEqual(seen.collapsedCategories, { Exit: true });
+  assert.equal(seen.onCollapseCategories, collapseCategories);
+});

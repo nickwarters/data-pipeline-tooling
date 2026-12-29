@@ -11,9 +11,18 @@ import { questionsSummaryView } from '../../pages/cora-case-review/questions-sum
  * @param {ReturnType<typeof import('../../pages/cora-case-review/question-panel-view.js').createQuestionPanelView>} questionsView
  * @param {(questionId: string, value: string | string[]) => void} [onAnswer]
  * @param {(questionGroup: string, value: string) => void} [onGroupOutcome]
+ * @param {QuestionsSectionState} [sectionState]
+ * @param {(categories: string[], collapsed: boolean) => void} [onCollapseCategories]
  * @returns {Node[]}
  */
-function questionsPanel(snapshot, questionsView, onAnswer, onGroupOutcome) {
+function questionsPanel(
+  snapshot,
+  questionsView,
+  onAnswer,
+  onGroupOutcome,
+  sectionState,
+  onCollapseCategories
+) {
   return withGeneralQuestions(
     questionsView.view({
       catalogue: snapshot?.catalogue ?? [],
@@ -23,8 +32,10 @@ function questionsPanel(snapshot, questionsView, onAnswer, onGroupOutcome) {
       heading: snapshot?.sectionLabels?.questions?.heading ?? 'Questions',
       questionGroups: snapshot?.config?.questionGroups,
       allowBulkOutcome: snapshot?.config?.allowBulkOutcome,
+      collapsedCategories: sectionState?.collapsedCategories ?? {},
       onAnswer: onAnswer ?? (() => {}),
       onGroupOutcome: onGroupOutcome ?? (() => {}),
+      onCollapseCategories,
     }),
     {
       fields: snapshot?.config?.generalQuestions ?? [],
@@ -35,6 +46,16 @@ function questionsPanel(snapshot, questionsView, onAnswer, onGroupOutcome) {
     }
   );
 }
+
+/**
+ * The Review tab's own view state. Which Categories a Reviewer has folded away
+ * is a fact about this sitting at this screen, not about the Case: it is never
+ * persisted, and a fresh load opens every Category.
+ *
+ * @typedef {{ collapsedCategories?: Record<string, boolean> }} QuestionsSectionState
+ */
+
+const CATEGORIES_COLLAPSED = 'questions/categories-collapsed';
 
 /** @satisfies {import('../contract.js').SectionPlugin} */
 export const QuestionsPlugin = /** @type {const} */ ({
@@ -65,7 +86,42 @@ export const QuestionsPlugin = /** @type {const} */ ({
 
   summaryView: questionsSummaryView,
 
-  view({ snapshot, actions }) {
+  createActions: ({ dispatch, sectionId }) => ({
+    /** @param {string[]} categories @param {boolean} collapsed */
+    collapseCategories: (categories, collapsed) =>
+      dispatch({
+        type: CATEGORIES_COLLAPSED,
+        section: sectionId,
+        categories,
+        collapsed,
+      }),
+  }),
+
+  /**
+   * @param {QuestionsSectionState | undefined} sectionState
+   * @param {any} action
+   * @returns {QuestionsSectionState | undefined}
+   */
+  reduce(sectionState, action) {
+    if (action?.type !== CATEGORIES_COLLAPSED) return sectionState;
+    const current = sectionState?.collapsedCategories ?? {};
+    const changed = action.categories.filter(
+      (/** @type {string} */ category) =>
+        (current[category] === true) !== action.collapsed
+    );
+    // Folding what is already folded moves nothing, so the page is not
+    // re-rendered for a click that changed nothing.
+    if (changed.length === 0) return sectionState;
+    /** @type {Record<string, boolean>} */
+    const next = { ...current };
+    for (const category of changed) {
+      if (action.collapsed) next[category] = true;
+      else delete next[category];
+    }
+    return { ...sectionState, collapsedCategories: next };
+  },
+
+  view({ snapshot, actions, sectionState }) {
     if (typeof actions?.questionsView?.view !== 'function') {
       throw new Error(
         'QuestionsPlugin requires actions.questionsView with a view method'
@@ -84,7 +140,9 @@ export const QuestionsPlugin = /** @type {const} */ ({
             value,
             canEdit: snapshot?.access?.questions === 'edit',
           })
-        )
+        ),
+      sectionState,
+      actions?.questions?.collapseCategories
     );
   },
 });

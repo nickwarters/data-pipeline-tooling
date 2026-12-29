@@ -6,8 +6,12 @@ import { h } from '../../lib/html.js';
 /**
  * @typedef {Object} GroupProgressProps
  * @property {QuestionGroupProgress[]} groups
- * @property {(group: string) => void} onGroupJump
- * @property {() => void} onJumpUnanswered
+ * @property {(group: string, origin: Element) => void} onGroupJump
+ * @property {(origin: Element) => void} onJumpUnanswered
+ *   Both are handed the element the click landed on. It is the one node here
+ *   guaranteed to be in the document: a re-render patches the live rail in
+ *   place, so any node a view built and kept a reference to is a detached copy
+ *   by the time anyone clicks, and scrolling to it does nothing.
  */
 
 /**
@@ -29,7 +33,8 @@ export function GroupProgress({ groups, onGroupJump, onJumpUnanswered }) {
       'div',
       {
         className,
-        onclick: () => onGroupJump(group),
+        onclick: (/** @type {Event} */ event) =>
+          onGroupJump(group, /** @type {Element} */ (event.target)),
       },
       h('span', { className: 'cora-group-progress-label' }, group),
       h(
@@ -44,7 +49,8 @@ export function GroupProgress({ groups, onGroupJump, onJumpUnanswered }) {
     'button',
     {
       className: 'cora-jump-unanswered-btn',
-      onclick: onJumpUnanswered,
+      onclick: (/** @type {Event} */ event) =>
+        onJumpUnanswered(/** @type {Element} */ (event.target)),
     },
     'Jump to next unanswered'
   );
