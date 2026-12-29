@@ -8,31 +8,31 @@ import {
   openAppeal,
   assertGrid,
   assertMatrixGrid,
-  SECTIONS,
+  sectionIds,
 } from './helpers/section-access.js';
+import { configureAppSections } from './helpers/configure-sections.js';
 
+configureAppSections();
 // Capability: the complete role-by-section access matrix.
 
 // --- The Section set ---
 
-test('SECTIONS is the amended ten-Section set (appeal split into request/review + amendOutcome)', () => {
-  assert.deepEqual(
-    [...SECTIONS],
-    [
-      'details',
-      'questions',
-      'issues',
-      'summary',
-      'remediation',
-      'notes',
-      'conversation',
-      'appealRequest',
-      'appealReview',
-      'amendOutcome',
-    ]
-  );
+test('sectionIds() is the composed set (appeal split into request/review + amendOutcome)', () => {
+  assert.deepEqual([...sectionIds()].sort(), [
+    'amendOutcome',
+    'appealRequest',
+    'appealReview',
+    'conversation',
+    'details',
+    'issues',
+    'notes',
+    'questions',
+    'remediation',
+    'secondReview',
+    'summary',
+  ]);
   // The pre-amend keys are gone.
-  const asStrings = /** @type {string[]} */ (SECTIONS);
+  const asStrings = /** @type {string[]} */ (sectionIds());
   assert.ok(!asStrings.includes('appeal'));
   assert.ok(!asStrings.includes('outcome'));
 });

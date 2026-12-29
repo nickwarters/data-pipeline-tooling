@@ -54,9 +54,10 @@ toolchain, a domain language, or a release. Two rules follow:
   helpers with no public name)). The `python -m cli` entry point (`scaffold`
   plus the operator commands; see below) lives in the top-level `cli/` package,
   and the cross-cutting `retry` / `calendar` / `medallion` /
-  `deliverables` /
+  `deliverables` / `source_checkpoint` (where every polled source got to, and
+  the pure window rule over it — ADR-0030) /
   `environments` / migrations / orchestration /
-  observability utilities in the top-level `tools/` package — both siblings of
+  observability / `targeted_selection` utilities in the top-level `tools/` package — both siblings of
   `framework/`,
   not facades. `shared/` contains application-wide declarations such as
   environment roots, kept separate from the resolver in `tools/` so other
@@ -128,7 +129,8 @@ toolchain, a domain language, or a release. Two rules follow:
   behind them (those are internal layout); the cross-cutting `tools.*` helpers
   (`tools.retry` / `tools.calendar` / `tools.orchestration` /
   `tools.observability` / `tools.environments` /
-  `tools.migrations` / `tools.deliverables`) are a sibling
+  `tools.migrations` / `tools.deliverables` /
+  `tools.targeted_selection`) are a sibling
   utility package, not a facade.
   The facades are the stable contract;
   [`docs/public-api.md`](docs/public-api.md) lists the surface, the internal
@@ -148,7 +150,10 @@ toolchain, a domain language, or a release. Two rules follow:
   `schema_migrations` ledger no table-backed Writer creates a missing table —
   it raises `MissingTableError` — and `Refresh` deletes-then-appends rather than
   dropping the table its migration declared, while a database without the ledger
-  is unaffected), `Store` (namespace → file
+  is unaffected; a *column* the target lacks is not checked for but translated on
+  the way out of the failed write into `MissingColumnError`, as every other
+  SQLite write failure becomes `SqliteWriteError`, so no write reaches an
+  operator as a bare `OperationalError`), `Store` (namespace → file
   factory minting `writer(table, strategy)` — a one-line delegation to
   `strategy.writer_for(...)` — / `reader(table)` over one logical database; **lives in the sibling
   `tools.store`, not `framework.io`** — where a feed lands is application
@@ -182,6 +187,7 @@ python3 -m venv .venv
 .venv/bin/python -m cli scaffold orders --from-feed-file sample.csv  # seed schema/sample/test from a real CSV header
 .venv/bin/python -m cli scaffold --case-type claims # scaffold a Case Type ingest feed (source->raw->silver, identity declared)
 .venv/bin/python -m cli run pipelines/ingest --base-dir /tmp/demo  # operator CLI: run/orchestrate/migrate/status/runs/log (see docs/operator-cli.md)
+.venv/bin/python -m cli orchestrate --app pipelines.schedules --base-dir /tmp/demo --plan  # preview a scheduled pass without running it
 .venv/bin/python -m cli migrate --base-dir /tmp/demo --check       # report databases behind their migrations (exit 1 if any)
 .venv/bin/pre-commit run --all-files             # lint + format the whole tree on demand
 
@@ -242,7 +248,10 @@ path, run at its scheduled time by the same rule (no handler registry) — and
 takes a required `--app` naming an application's schedules module that exposes
 `build_pipeline_sets()`, plus an optional `--calendar <file>` naming a YAML
 calendar file (`holidays` + `weekend`) that seeds the `WorkingDayCalendar` every
-schedule judges against (omitted, it is weekends-only). `migrate` applies the
+schedule judges against (omitted, it is weekends-only); `--plan` in place of
+`--once` / `--loop` prints `Orchestrator.plan()` for the run date and runs
+nothing; a scheduled item runs once per run date unless it declares
+`allow_multiple_runs=True`, and `--force` re-runs it anyway (ADR-0031). `migrate` applies the
 SQL migrations that own those databases' *shape*: it walks the `migrations/`
 tree — the only registry of which databases are under migration control, since a
 database opts in by having a directory there — and brings each one under

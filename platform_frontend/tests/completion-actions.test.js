@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { isolateBrowserGlobals } from './helpers/browser-globals.js';
 import { installDom, findByClass } from './_dom-stub.js';
 import { fireEvent } from './helpers/semantic-dom.js';
-import { CaseMachine } from '../src/lib/case-machine.js';
+import { createCaseLifecycleView } from '../src/lib/case-lifecycle-view.js';
+import { buildCompletedTransition } from '../src/evaluators/case-transitions.js';
 import { CASE_STATUS } from '../src/lib/case-statuses.js';
 import {
   completeCase,
@@ -14,7 +15,9 @@ import {
   readyToClose,
 } from '../src/pages/cora-case-review/completion-actions.js';
 import { makeCaseRow, makePermissions } from './helpers/fixtures.js';
+import { configureAppSections } from './helpers/configure-sections.js';
 
+configureAppSections();
 isolateBrowserGlobals();
 installDom();
 /** @type {any} */ (globalThis).location = { hash: '' };
@@ -58,9 +61,13 @@ const CATALOGUE = [
 
 /** @param {import('../src/sharepoint-client.js').QuestionDefinition[]} [catalogue] */
 function machine(catalogue = CATALOGUE) {
-  return new CaseMachine(CASE_ROW, { id: 'u1' }, CAPABILITIES, CONFIG, {
+  return createCaseLifecycleView({
+    caseRow: CASE_ROW,
+    currentUserId: 'u1',
+    capabilities: CAPABILITIES,
+    config: CONFIG,
     catalogue,
-  });
+  }).machine;
 }
 
 test('completionControlView renders the existing completion control markup and callback', () => {
@@ -153,13 +160,12 @@ test('completionPatch freezes outcome and effective columns in the lifecycle PAT
   assert.equal('placedOnHoldAt' in (patch ?? {}), false);
 });
 
-test('completionPatch chooses the transition from the catalogue CaseMachine stamps', () => {
+test('completionPatch chooses the transition and stamps it from one catalogue', () => {
   // The fork and the `hadRemediation` stamp are the same fact read twice, so
-  // they must come from one object. Handing the machine an empty catalogue while
-  // the caller passes a populated one is not a real state — both are the one
-  // CaseLoader catalogue in production — but it is the only way to
-  // prove which copy is authoritative, and that the patch cannot say
-  // "Actions In Progress" while stamping `hadRemediation: false`.
+  // they must come from one catalogue. They used to come from two — the
+  // caller's copy and the machine's — which could not differ in production and
+  // had to be argued about anyway. Now there is only `input.catalogue`, so the
+  // property to hold is that the transition and the stamp always agree.
   const answers = {
     q1: {
       value: 'No',
@@ -167,28 +173,30 @@ test('completionPatch chooses the transition from the catalogue CaseMachine stam
       remediationActions: [{ id: 'a1', text: 'Fix' }],
     },
   };
-  const patch = completionPatch({
-    machine: machine([]),
-    caseRow: CASE_ROW,
-    catalogue: CATALOGUE,
-    answers,
-    allAnswered: true,
-    captureGroups: [],
-    generalQuestions: [],
-    computeOutcome: () => ({ outcome: 'fail' }),
-    bankVersion: null,
-  });
+  /** @param {any} catalogue */
+  const patchFor = (catalogue) =>
+    completionPatch({
+      machine: machine(),
+      caseRow: CASE_ROW,
+      config: CONFIG,
+      catalogue,
+      answers,
+      allAnswered: true,
+      captureGroups: [],
+      generalQuestions: [],
+      computeOutcome: () => ({ outcome: 'fail' }),
+      bankVersion: null,
+    });
 
-  assert.equal(
-    patch?.status,
-    'Completed',
-    'the machine has no Question carrying remediation, so there is no actions path'
-  );
-  assert.equal(
-    patch?.hadRemediation,
-    false,
-    'and the stamp agrees with the transition that was chosen'
-  );
+  const carrying = patchFor(CATALOGUE);
+  assert.equal(carrying?.status, 'Actions In Progress');
+  assert.equal(carrying?.hadRemediation, true);
+
+  // The same Answers against a catalogue with no Question left to carry them:
+  // no actions path, and the stamp says so too.
+  const empty = patchFor([]);
+  assert.equal(empty?.status, 'Completed');
+  assert.equal(empty?.hadRemediation, false);
 });
 
 test('completionPatch atomically clears hold fields when either transition leaves In-progress', () => {
@@ -250,26 +258,31 @@ test('completionPatch rejects incomplete or unauthorised completion and uses fin
   };
   assert.equal(completionPatch(base), null);
   assert.equal(completionPatch({ ...base, machine: null }), null);
-  assert.deepEqual(
-    completionPatch({
-      ...base,
-      machine: /** @type {any} */ ({
-        mayResolveRemediation: true,
-        transitionToFinalComplete: () => ({ status: 'Completed' }),
-      }),
-    }),
-    { status: 'Completed' }
+  // The final close: the permission is the machine's, the patch is the
+  // builder's. A machine can no longer arrive without a transition, so what is
+  // asserted is the fields the close actually writes.
+  const finalClose = completionPatch({
+    ...base,
+    machine: /** @type {any} */ ({ mayResolveRemediation: true }),
+  });
+  assert.equal(finalClose?.status, 'Completed');
+  assert.equal(typeof finalClose?.completedAt, 'string');
+  assert.equal(
+    Object.hasOwn(finalClose ?? {}, 'reportableAt'),
+    false,
+    'the Answers froze at Send Actions; the close re-snapshots nothing'
   );
 });
 
 test('completeCase flushes first and sends the frozen snapshot in the same PATCH', async () => {
   /** @type {any[]} */
   const calls = [];
-  const patchFields = machine().transitionToCompleted(
-    () => ({ outcome: 'pass' }),
-    { q1: { value: 'Yes' } },
-    'sha256:v2'
-  );
+  const patchFields = buildCompletedTransition({
+    catalogue: CATALOGUE,
+    answers: { q1: { value: 'Yes' } },
+    computeOutcome: () => ({ outcome: 'pass' }),
+    questionBankVersion: 'sha256:v2',
+  });
   const saveQueue = /** @type {any} */ ({
     async flushCase(/** @type {string} */ id) {
       calls.push(['flush', id]);
@@ -958,19 +971,23 @@ test('the close path is untouched by the pre-send decision gate', () => {
   });
   assert.equal(control.disabled, false);
   assert.equal(control.reason, null);
-  assert.deepEqual(
-    completionPatch({
-      machine: closingMachine(true),
-      caseRow: CASE_ROW,
-      catalogue: CATALOGUE,
-      answers: sent,
-      allAnswered: true,
-      captureGroups: [],
-      generalQuestions: [],
-      computeOutcome: () => ({ outcome: 'pass' }),
-      bankVersion: null,
-    }),
-    { status: 'Completed' }
+  const patch = completionPatch({
+    machine: closingMachine(true),
+    caseRow: CASE_ROW,
+    catalogue: CATALOGUE,
+    answers: sent,
+    allAnswered: true,
+    captureGroups: [],
+    generalQuestions: [],
+    computeOutcome: () => ({ outcome: 'pass' }),
+    bankVersion: null,
+  });
+  assert.equal(patch?.status, 'Completed');
+  assert.equal(typeof patch?.completedAt, 'string');
+  assert.equal(
+    Object.hasOwn(patch ?? {}, 'outcomeAtCompletion'),
+    false,
+    'the Outcome froze at Send Actions'
   );
 });
 
@@ -1168,5 +1185,98 @@ test('completionPatch: writes nothing while a required General Question is unans
       ...patchInput,
     })?.status,
     'Completed'
+  );
+});
+
+test('completeCase tells the page why the transition did not land, and stays on the Case', async () => {
+  /** @type {import('../src/services/save-failure.js').SaveFailure[]} */
+  const heard = [];
+  /** @type {string[]} */
+  const navigations = [];
+  const saveQueue = /** @type {any} */ ({
+    async flushCase() {
+      return true;
+    },
+    getEtag() {
+      return 'e2';
+    },
+  });
+  /** @param {any} response */
+  const clientAnswering = (response) =>
+    /** @type {any} */ ({
+      async patchCase() {
+        return response;
+      },
+    });
+  const attempt = (/** @type {any} */ response) =>
+    completeCase({
+      caseId: 'c1',
+      client: clientAnswering(response),
+      saveQueue,
+      patchFields: { status: 'Completed' },
+      navigate: (hash) => navigations.push(hash),
+      onFailure: (failure) => heard.push(failure),
+    });
+
+  assert.equal(await attempt({ ok: false, status: 0 }), false);
+  assert.equal(
+    await attempt({
+      ok: false,
+      status: 500,
+      failure: { reason: 'person-not-found', account: 'x' },
+    }),
+    false
+  );
+
+  assert.deepEqual(
+    heard.map((failure) => failure.reason),
+    ['network', 'person-not-found'],
+    'classified from the status when the client said nothing, else as told'
+  );
+  assert.deepEqual(navigations, []);
+});
+
+test('completeCase does not call onFailure when an autosave it flushed first was given up on', async () => {
+  let heard = 0;
+  const saveQueue = /** @type {any} */ ({
+    async flushCase() {
+      return false;
+    },
+  });
+
+  assert.equal(
+    await completeCase({
+      caseId: 'c1',
+      client: /** @type {any} */ ({}),
+      saveQueue,
+      patchFields: { status: 'Completed' },
+      onFailure: () => heard++,
+    }),
+    false
+  );
+  assert.equal(heard, 0, 'the queue has already told the page');
+});
+
+test('completeCase without an onFailure still reports the failure by returning false', async () => {
+  const saveQueue = /** @type {any} */ ({
+    async flushCase() {
+      return true;
+    },
+    getEtag: () => 'e2',
+  });
+  const client = /** @type {any} */ ({
+    async patchCase() {
+      return { ok: false, status: 500 };
+    },
+  });
+
+  assert.equal(
+    await completeCase({
+      caseId: 'c1',
+      client,
+      saveQueue,
+      patchFields: { status: 'Completed' },
+    }),
+    false
   );
 });

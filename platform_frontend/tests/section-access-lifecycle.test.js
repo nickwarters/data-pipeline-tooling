@@ -12,10 +12,11 @@ import {
   evaluateAccess,
   matrixMode,
   ROLES,
-  SECTIONS,
+  sectionIds,
 } from './helpers/section-access.js';
-import { MATRIX } from '../src/services/section-access.js';
+import { configureAppSections } from './helpers/configure-sections.js';
 
+configureAppSections();
 /** @typedef {import('../src/services/section-access.js').Role} Role */
 
 // Capability: status transitions and most-permissive role composition.
@@ -379,14 +380,14 @@ test('remediation: hidden for every viewer until actions are sent', () => {
 test('acceptance: the Adviser (Responsible Party) sees only Summary + Conversation', () => {
   const cfg = makeConfig();
   const c = makeCase({ status: 'Actions In Progress' });
-  const visible = SECTIONS.filter(
+  const visible = sectionIds().filter(
     (s) => evaluateAccess(s, ['responsibleParty'], c, cfg) !== 'hidden'
   );
   assert.deepEqual(visible.sort(), ['conversation', 'summary']);
 });
 
 test('acceptance: Appeal Request belongs to the configured raiser alone', () => {
-  const roles = /** @type {Role[]} */ (Object.keys(MATRIX.appealRequest));
+  const roles = /** @type {Role[]} */ ([...ROLES]);
   for (const raisedBy of /** @type {const} */ ([
     'journeyOwner',
     'responsiblePartyManager',
@@ -681,7 +682,7 @@ test('remediationAudience: every Role in the matrix is classified deliberately',
     none: 'responsibleParty',
   };
 
-  const roles = /** @type {Role[]} */ (Object.keys(MATRIX.remediation));
+  const roles = /** @type {Role[]} */ ([...ROLES]);
   assert.deepEqual(
     roles.slice().sort(),
     Object.keys(expected).sort(),
@@ -751,4 +752,53 @@ test('conversation: the Manager reaching the Remediation tab has a Conversation 
       role
     );
   }
+});
+
+test('multi-role access: most permissive mode wins across overlapping roles', () => {
+  const cfg = makeConfig();
+  const c = makeCase({ status: 'In-progress' });
+
+  // details: responsibleParty + controls -> controls grants read-only
+  assert.equal(
+    evaluateAccess('details', ['responsibleParty', 'controls'], c, cfg),
+    'read-only'
+  );
+
+  // details: responsiblePartyManager + caseTypeOwner -> caseTypeOwner grants read-only
+  assert.equal(
+    evaluateAccess(
+      'details',
+      ['responsiblePartyManager', 'caseTypeOwner'],
+      c,
+      cfg
+    ),
+    'read-only'
+  );
+
+  // summary: responsibleParty + controls -> controls grants read-only
+  assert.equal(
+    evaluateAccess('summary', ['responsibleParty', 'controls'], c, cfg),
+    'read-only'
+  );
+
+  // summary: responsiblePartyManager + otherReviewer -> otherReviewer grants read-only
+  assert.equal(
+    evaluateAccess(
+      'summary',
+      ['responsiblePartyManager', 'otherReviewer'],
+      c,
+      cfg
+    ),
+    'read-only'
+  );
+
+  // matrixMode with multi-roles matches evaluateAccess
+  assert.equal(
+    matrixMode('details', ['responsibleParty', 'controls'], c, cfg),
+    'read-only'
+  );
+  assert.equal(
+    matrixMode('summary', ['responsibleParty', 'controls'], c, cfg),
+    'read-only'
+  );
 });

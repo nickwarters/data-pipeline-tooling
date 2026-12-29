@@ -52,6 +52,9 @@ def _observation(
     reviewer: str | None = KHAN,
     created: str | None = "2026-07-01T09:00:00+00:00",
     assigned_at: str | None = None,
+    reportable_at: str | None = None,
+    completed_at: str | None = None,
+    voided_at: str | None = None,
 ) -> dict[str, object]:
     return {
         "case_type": "complaints",
@@ -65,6 +68,9 @@ def _observation(
         "assigned_at": assigned_at,
         "on_hold": on_hold,
         "placed_on_hold_at": placed_on_hold_at,
+        "reportable_at": reportable_at,
+        "completed_at": completed_at,
+        "voided_at": voided_at,
     }
 
 
@@ -73,6 +79,7 @@ def _case(case_id: str, status: str, **overrides: object) -> dict[str, object]:
         "case_id": case_id,
         "case_type": "complaints",
         "status": status,
+        "assigned_reviewer_name": KHAN,
         "assigned_reviewer_manager_name": "M.ONE",
         "responsible_party_manager_name": "R.ONE",
         "due_date": None,
@@ -82,6 +89,14 @@ def _case(case_id: str, status: str, **overrides: object) -> dict[str, object]:
         "voided_at": None,
         "void_reason": None,
         "voided_by_name": None,
+        "assigned_at": None,
+        "reportable_at": None,
+        "had_remediation": None,
+        "effective_outcome": None,
+        "effective_had_remediation": None,
+        "outcome_overridden": None,
+        "on_hold": 0,
+        "responsible_party_name": None,
         "as_of_utc": AS_OF,
     }
     row.update(overrides)
@@ -126,6 +141,12 @@ CURRENT = [
         due_date="2026-07-08T00:00:00+00:00",  # Wednesday
         completed_at="2026-07-10T09:00:00+00:00",  # Friday: 2 working days late
         remediation_due_date="2026-07-12T00:00:00+00:00",  # after completion
+        assigned_at="2026-07-04T09:00:00+00:00",
+        reportable_at="2026-07-08T09:00:00+00:00",  # Actions sent
+        had_remediation=1,
+        effective_outcome="Upheld",
+        effective_had_remediation=1,
+        outcome_overridden=0,
     ),
     _case("c2", "In-progress"),
     _case(
@@ -313,6 +334,49 @@ def test_stage_dwell_credits_a_status_only_when_a_later_poll_saw_it_change():
     assert row["interval_count"] == 1
     assert row["dwell_days_max"] == 1.0
     assert row["open_interval_count"] == 0
+
+
+def test_an_unassigned_case_dwells_in_to_allocate_again_as_its_own_interval():
+    # Claimed 2 Jul, un-assigned back to the pot 4 Jul, claimed again 5 Jul.
+    history = [
+        _observation(
+            "1", "a", "2026-07-01T09:00:00+00:00", "To-allocate", reviewer=None
+        ),
+        _observation("1", "b", "2026-07-02T09:00:00+00:00", "In-progress"),
+        _observation(
+            "1", "c", "2026-07-04T09:00:00+00:00", "To-allocate", reviewer=None
+        ),
+        _observation("1", "d", "2026-07-05T09:00:00+00:00", "In-progress"),
+    ]
+    result = _rows(metrics.case_stage_dwell(given_rows(history).read(), as_of=AS_OF))
+    by_status = {row["status"]: row for row in result}
+
+    assert by_status["To-allocate"]["interval_count"] == 2
+    assert by_status["To-allocate"]["dwell_days_max"] == 1.0
+    assert by_status["In-progress"]["interval_count"] == 1
+    assert by_status["In-progress"]["dwell_days_max"] == 2.0
+    assert by_status["In-progress"]["open_interval_count"] == 1
+
+
+def test_backlog_counts_an_unassigned_case_back_in_to_allocate():
+    as_of = "2026-07-04T18:00:00+00:00"
+    history = [
+        _observation(
+            "1", "a", "2026-07-01T09:00:00+00:00", "To-allocate", reviewer=None
+        ),
+        _observation("1", "b", "2026-07-02T09:00:00+00:00", "In-progress"),
+        _observation(
+            "1", "c", "2026-07-04T09:00:00+00:00", "To-allocate", reviewer=None
+        ),
+    ]
+    result = metrics.case_backlog(given_rows(history).read(), as_of=as_of)
+
+    assert _counts(result, "backlog_date") == {
+        ("2026-07-01", "To-allocate"): 1,
+        ("2026-07-02", "In-progress"): 1,
+        ("2026-07-03", "In-progress"): 1,
+        ("2026-07-04", "To-allocate"): 1,
+    }
 
 
 def test_hold_runs_from_the_source_stamp_or_the_observation_to_release_or_as_of():
@@ -681,6 +745,539 @@ def test_conversation_posting_pattern_with_no_messages_has_no_grid():
     )
 
 
+# --- the Case-flow metrics --------------------------------------------------
+
+
+def _counts(dataset: Dataset, date_column: str) -> dict[tuple[str, str], int]:
+    """The non-zero cells of a daily count grid, keyed (day, status)."""
+    return {
+        (row[date_column], row["status"]): row["case_count"]
+        for row in _rows(dataset)
+        if row["case_count"]
+    }
+
+
+def test_intake_counts_each_case_on_its_local_created_date_by_status_now():
+    cases = [
+        _case("c1", "Completed", created="2026-07-01T09:00:00+00:00"),
+        _case("c2", "In-progress", created="2026-07-01T17:00:00+00:00"),
+        _case("c3", "Void", created="2026-07-02T09:00:00+00:00"),
+        _case("c4", "In-progress", created=None),
+    ]
+    result = _rows(metrics.case_intake(_current(cases), as_of=AS_OF))
+
+    # A voided Case arrived too; one with no ``created`` is kept, not dropped.
+    assert [(r["intake_date"], r["status"], r["case_count"]) for r in result] == [
+        ("(unstamped)", "In-progress", 1),
+        ("2026-07-01", "Completed", 1),
+        ("2026-07-01", "In-progress", 1),
+        ("2026-07-02", "Void", 1),
+    ]
+    assert {(r["brand"], r["case_type"], r["as_of_utc"]) for r in result} == {
+        (UNKNOWN_BRAND, "complaints", AS_OF)
+    }
+
+
+def test_intake_files_a_case_under_its_local_created_date(monkeypatch):
+    # 1 Jul 23:30 UTC is 2 Jul at UTC+1.
+    monkeypatch.setattr(
+        timestamps, "local_timezone", lambda: dt.timezone(dt.timedelta(hours=1))
+    )
+    cases = [_case("c1", "In-progress", created="2026-07-01T23:30:00+00:00")]
+    [row] = _rows(metrics.case_intake(_current(cases), as_of=AS_OF))
+
+    assert row["intake_date"] == "2026-07-02"
+
+
+def test_backlog_counts_the_status_each_case_closed_each_day_in():
+    as_of = "2026-07-05T06:00:00+00:00"
+    history = [
+        # Case 1: waiting on 1 Jul; claimed on 2 Jul; Completed on 3 Jul.
+        _observation(
+            "1",
+            "a1",
+            "2026-07-01T10:00:00+00:00",
+            "To-allocate",
+            created="2026-07-01T09:00:00+00:00",
+        ),
+        _observation("1", "a2", "2026-07-02T15:00:00+00:00", "In-progress"),
+        _observation("1", "a3", "2026-07-03T08:00:00+00:00", "Completed"),
+        # Case 2: created 2 Jul, first seen In-progress on 3 Jul: 2 Jul unobserved.
+        _observation(
+            "2",
+            "b1",
+            "2026-07-04T09:00:00+00:00",
+            "In-progress",
+            created="2026-07-02T09:00:00+00:00",
+            assigned_at="2026-07-03T12:00:00+00:00",
+        ),
+        # Case 3: arrives and is claimed on 3 Jul: counted under its closing status.
+        _observation(
+            "3",
+            "c1",
+            "2026-07-03T09:30:00+00:00",
+            "To-allocate",
+            created="2026-07-03T09:00:00+00:00",
+        ),
+        _observation("3", "c2", "2026-07-03T16:00:00+00:00", "In-progress"),
+    ]
+    result = metrics.case_backlog(given_rows(history).read(), as_of=as_of)
+
+    assert _counts(result, "backlog_date") == {
+        ("2026-07-01", "To-allocate"): 1,
+        ("2026-07-02", "In-progress"): 1,
+        ("2026-07-02", metrics.UNOBSERVED): 1,
+        ("2026-07-03", "In-progress"): 2,
+        ("2026-07-04", "In-progress"): 2,
+        ("2026-07-05", "In-progress"): 2,
+    }
+    # Dense grid: a quiet status is a 0, not a missing row.
+    assert len(result) == 5 * 4
+    assert {r["as_of_utc"] for r in _rows(result)} == {as_of}
+
+
+def test_backlog_dates_a_late_first_sighting_from_the_sources_own_stamp():
+    history = [
+        # First seen Completed: open, status unseen, until completed_at.
+        _observation(
+            "1",
+            "a1",
+            "2026-07-04T09:00:00+00:00",
+            "Completed",
+            created="2026-07-01T09:00:00+00:00",
+            completed_at="2026-07-03T09:00:00+00:00",
+        ),
+        # First seen with Actions out: in that status since reportable_at.
+        _observation(
+            "2",
+            "b1",
+            "2026-07-04T09:00:00+00:00",
+            "Actions In Progress",
+            created="2026-07-01T09:00:00+00:00",
+            reportable_at="2026-07-02T09:00:00+00:00",
+        ),
+    ]
+    result = metrics.case_backlog(
+        given_rows(history).read(), as_of="2026-07-04T06:00:00+00:00"
+    )
+
+    assert _counts(result, "backlog_date") == {
+        ("2026-07-01", metrics.UNOBSERVED): 2,
+        ("2026-07-02", metrics.UNOBSERVED): 1,
+        ("2026-07-02", "Actions In Progress"): 1,
+        ("2026-07-03", "Actions In Progress"): 1,
+        ("2026-07-04", "Actions In Progress"): 1,
+    }
+
+
+def test_a_history_with_nothing_open_lands_the_backlog_shape_and_no_rows():
+    history = [
+        _observation("1", "a1", "2026-07-02T09:00:00+00:00", "Completed", created=None)
+    ]
+    result = metrics.case_backlog(given_rows(history).read(), as_of=AS_OF)
+
+    assert len(result) == 0
+    assert list(result.columns) == [
+        "backlog_date",
+        "brand",
+        "case_type",
+        "status",
+        "case_count",
+        "as_of_utc",
+    ]
+
+
+LIFECYCLE_CASES = [
+    # The actions path: Reportable when Actions were sent, Completed later.
+    _case(
+        "c1",
+        "Completed",
+        created="2026-07-01T09:00:00+00:00",
+        assigned_at="2026-07-02T09:00:00+00:00",
+        reportable_at="2026-07-06T09:00:00+00:00",
+        completed_at="2026-07-10T09:00:00+00:00",
+        had_remediation=1,
+    ),
+    # No Actions: Reportable and Completed at the same instant.
+    _case(
+        "c2",
+        "Completed",
+        created="2026-07-01T09:00:00+00:00",
+        assigned_at="2026-07-03T09:00:00+00:00",
+        reportable_at="2026-07-04T21:00:00+00:00",
+        completed_at="2026-07-04T21:00:00+00:00",
+        had_remediation=0,
+    ),
+    # Reassigned after Reportable, so its review leg runs backwards.
+    _case(
+        "c3",
+        "Actions In Progress",
+        assigned_reviewer_name=JONES,
+        created="2026-07-01T09:00:00+00:00",
+        assigned_at="2026-08-02T09:00:00+00:00",
+        reportable_at="2026-07-20T09:00:00+00:00",
+        had_remediation=1,
+    ),
+]
+
+
+def test_lifecycle_duration_measures_each_leg_between_the_sources_stamps():
+    result = _rows(
+        metrics.case_lifecycle_duration(_current(LIFECYCLE_CASES), as_of=AS_OF)
+    )
+    measured = {
+        (r["leg_order"], r["leg"], r["ended_month"], r["assigned_reviewer_name"]): (
+            r["case_count"],
+            r["out_of_order_count"],
+            r["days_total"],
+            r["days_mean"],
+            r["days_p50"],
+            r["days_p90"],
+            r["days_max"],
+        )
+        for r in result
+    }
+
+    assert measured == {
+        (1, "allocation", "2026-07", KHAN): (2, 0, 3.0, 1.5, 1.5, 1.9, 2.0),
+        (1, "allocation", "2026-08", JONES): (1, 0, 32.0, 32.0, 32.0, 32.0, 32.0),
+        (2, "review", "2026-07", KHAN): (2, 0, 5.5, 2.75, 2.75, 3.75, 4.0),
+        # Out of order: visible, and kept out of every statistic.
+        (2, "review", "2026-07", JONES): (0, 1, 0.0, None, None, None, None),
+        # c1 only: c2 took no actions path, and c3 is not Completed yet.
+        (3, "remediation", "2026-07", KHAN): (1, 0, 4.0, 4.0, 4.0, 4.0, 4.0),
+        (4, "to_reportable", "2026-07", KHAN): (2, 0, 8.5, 4.25, 4.25, 4.85, 5.0),
+        (4, "to_reportable", "2026-07", JONES): (1, 0, 19.0, 19.0, 19.0, 19.0, 19.0),
+        (5, "end_to_end", "2026-07", KHAN): (2, 0, 12.5, 6.25, 6.25, 8.45, 9.0),
+    }
+    # Sorted into lifecycle order, not by leg name.
+    assert [r["leg"] for r in result][:2] == ["allocation", "allocation"]
+    assert {r["brand"] for r in result} == {UNKNOWN_BRAND}
+
+
+def test_lifecycle_duration_files_a_leg_under_the_month_it_ended_in(monkeypatch):
+    # 31 Jul 23:30 UTC is 1 Aug at UTC+1.
+    monkeypatch.setattr(
+        timestamps, "local_timezone", lambda: dt.timezone(dt.timedelta(hours=1))
+    )
+    cases = [
+        _case(
+            "c1",
+            "In-progress",
+            assigned_reviewer_name=None,
+            created="2026-07-30T23:30:00+00:00",
+            assigned_at="2026-07-31T23:30:00+00:00",
+        )
+    ]
+    [row] = _rows(metrics.case_lifecycle_duration(_current(cases), as_of=AS_OF))
+
+    assert (row["leg"], row["ended_month"]) == ("allocation", "2026-08")
+    assert row["assigned_reviewer_name"] == UNASSIGNED
+    assert row["days_total"] == 1.0
+
+
+def test_outcome_counts_reportable_non_void_cases_by_effective_outcome():
+    cases = [
+        _case(
+            "c1",
+            "Completed",
+            reportable_at="2026-07-06T09:00:00+00:00",
+            effective_outcome="Upheld",
+            effective_had_remediation=1,
+            outcome_overridden=0,
+        ),
+        _case(
+            "c2",
+            "Actions In Progress",
+            reportable_at="2026-07-20T09:00:00+00:00",
+            effective_outcome="Upheld",
+            effective_had_remediation=1,
+            outcome_overridden=1,
+        ),
+        # Voided after it became Reportable: never a check, so not counted.
+        _case(
+            "c3",
+            "Void",
+            reportable_at="2026-07-10T09:00:00+00:00",
+            effective_outcome="Upheld",
+        ),
+        # Not Reportable yet.
+        _case("c4", "In-progress", effective_outcome="Upheld"),
+        _case(
+            "c5",
+            "Completed",
+            assigned_reviewer_name=JONES,
+            reportable_at="2026-07-31T09:00:00+00:00",
+        ),
+        _case(
+            "c6",
+            "Completed",
+            assigned_reviewer_name=None,
+            reportable_at="2026-08-01T09:00:00+00:00",
+            effective_outcome="Not upheld",
+            effective_had_remediation=0,
+            outcome_overridden=0,
+        ),
+    ]
+    result = _rows(metrics.case_outcome(_current(cases), as_of=AS_OF))
+
+    assert [
+        (
+            r["reportable_month"],
+            r["assigned_reviewer_name"],
+            r["effective_outcome"],
+            r["case_count"],
+            r["remediation_count"],
+            r["overridden_count"],
+        )
+        for r in result
+    ] == [
+        ("2026-07", KHAN, "Upheld", 2, 2, 1),
+        ("2026-07", JONES, UNSTATED, 1, 0, 0),
+        ("2026-08", UNASSIGNED, "Not upheld", 1, 0, 0),
+    ]
+    assert {(r["brand"], r["case_type"]) for r in result} == {
+        (UNKNOWN_BRAND, "complaints")
+    }
+
+
+# --- the workload and calibration metrics -----------------------------------
+
+
+def test_due_profile_buckets_each_clocks_open_cases_by_local_calendar_days():
+    cases = [
+        # Eight days over, then seven: the edge between the two overdue buckets.
+        _case("a", "In-progress", due_date="2026-08-12T00:00:00+00:00"),
+        _case("b", "In-progress", due_date="2026-08-13T00:00:00+00:00", on_hold=1),
+        _case("c", "In-progress", due_date="2026-08-20T23:00:00+00:00"),
+        _case("d", "In-progress", due_date="2026-08-27T00:00:00+00:00"),
+        _case("e", "In-progress", due_date="2026-08-28T00:00:00+00:00"),
+        _case("f", "In-progress", assigned_reviewer_name=JONES),
+        _case(
+            "g", "Actions In Progress", remediation_due_date="2026-08-25T00:00:00+00:00"
+        ),
+        # On no clock: unclaimed, or no longer open.
+        _case("h", "To-allocate", due_date="2026-08-01T00:00:00+00:00"),
+        _case("i", "Completed", due_date="2026-08-01T00:00:00+00:00"),
+    ]
+    result = _rows(metrics.case_due_profile(_current(cases), as_of=AS_OF))
+
+    assert [
+        (
+            r["sla_kind"],
+            r["assigned_reviewer_name"],
+            r["due_bucket_order"],
+            r["due_bucket"],
+            r["case_count"],
+            r["on_hold_count"],
+        )
+        for r in result
+    ] == [
+        ("remediation", KHAN, 4, "due_1_7", 1, 0),
+        ("review", KHAN, 1, "overdue_8_plus", 1, 0),
+        ("review", KHAN, 2, "overdue_1_7", 1, 1),
+        ("review", KHAN, 3, "due_today", 1, 0),
+        ("review", KHAN, 4, "due_1_7", 1, 0),
+        ("review", KHAN, 5, "due_8_plus", 1, 0),
+        ("review", JONES, 6, "no_due_date", 1, 0),
+    ]
+
+
+def test_due_profile_judges_a_due_date_on_the_local_calendar(monkeypatch):
+    # 19 Aug 23:30 UTC is 20 Aug at UTC+1: due today there, not overdue.
+    monkeypatch.setattr(
+        timestamps, "local_timezone", lambda: dt.timezone(dt.timedelta(hours=1))
+    )
+    cases = [_case("a", "In-progress", due_date="2026-08-19T23:30:00+00:00")]
+    [row] = _rows(metrics.case_due_profile(_current(cases), as_of=AS_OF))
+
+    assert row["due_bucket"] == "due_today"
+
+
+def _answer(case_id, question_id, required, status):
+    return {
+        "case_id": case_id,
+        "case_type": "complaints",
+        "question_id": question_id,
+        "remediation_required": required,
+        "remediation_status": status,
+    }
+
+
+def _action(case_id, question_id, action_id):
+    return {
+        "case_id": case_id,
+        "case_type": "complaints",
+        "question_id": question_id,
+        "action_id": action_id,
+    }
+
+
+def test_remediation_overdue_counts_whats_outstanding_on_cases_past_their_date():
+    def past_due(case_id, due, **overrides):
+        return _case(
+            case_id, "Actions In Progress", remediation_due_date=due, **overrides
+        )
+
+    cases = [
+        past_due("r1", "2026-08-13T00:00:00+00:00", responsible_party_name="P.ONE"),
+        past_due("r2", "2026-08-12T00:00:00+00:00", responsible_party_name="P.ONE"),
+        past_due("r3", "2026-07-01T00:00:00+00:00"),
+        past_due("r4", "2026-08-20T00:00:00+00:00"),  # due today: not past it
+        past_due("r5", None),
+        # Past the date, but not on the remediation clock.
+        _case("r6", "In-progress", remediation_due_date="2026-08-01T00:00:00+00:00"),
+    ]
+    answers = [
+        _answer("r1", "q1", "yes", None),  # outstanding
+        _answer("r1", "q2", "yes", "complete"),
+        _answer("r1", "q3", "no", None),
+        _answer("r2", "q1", "yes", "partial"),
+        _answer("r3", "q1", "yes", None),
+        _answer("r4", "q1", "yes", None),
+    ]
+    actions = [
+        _action("r1", "q1", "a1"),
+        _action("r1", "q1", "a2"),
+        _action("r1", "q2", "a3"),  # on a resolved Answer
+        _action("r4", "q1", "a4"),
+    ]
+    result = _rows(
+        metrics.remediation_overdue(
+            _current(cases),
+            given_rows(answers).read(),
+            given_rows(actions).read(),
+            as_of=AS_OF,
+        )
+    )
+
+    assert [
+        (
+            r["responsible_party_name"],
+            r["days_over_bucket_order"],
+            r["days_over_bucket"],
+            r["case_count"],
+            r["outstanding_answer_count"],
+            r["outstanding_action_count"],
+            r["days_over_max"],
+        )
+        for r in result
+    ] == [
+        (UNASSIGNED, 4, "over_29_plus", 1, 1, 0, 50),
+        ("P.ONE", 1, "over_1_7", 1, 1, 2, 7),
+        # Every Answer resolved: waiting to be Completed, still past its date.
+        ("P.ONE", 2, "over_8_14", 1, 0, 0, 8),
+    ]
+    assert {r["assigned_reviewer_name"] for r in result} == {KHAN}
+
+
+def test_reviewer_workload_sets_work_in_hand_against_four_weeks_of_output():
+    cases = [
+        _case("w1", "In-progress", assigned_at="2026-08-10T15:00:00+00:00"),
+        _case("w2", "In-progress", assigned_at="2026-08-17T09:00:00+00:00", on_hold=1),
+        # Held, but not in progress: not a held in-progress Case.
+        _case(
+            "w3",
+            "Actions In Progress",
+            reportable_at="2026-08-01T09:00:00+00:00",
+            on_hold=1,
+        ),
+        # The window's first day is in, the day before is not; Void is never output.
+        _case("w4", "Completed", reportable_at="2026-07-24T09:00:00+00:00"),
+        _case("w5", "Completed", reportable_at="2026-07-23T09:00:00+00:00"),
+        _case("w6", "In-progress", assigned_reviewer_name=JONES),
+        _case("w7", "Void", reportable_at="2026-08-15T09:00:00+00:00"),
+    ]
+    result = _rows(metrics.reviewer_workload(_current(cases), as_of=AS_OF))
+
+    assert result == [
+        {
+            "brand": UNKNOWN_BRAND,
+            "case_type": "complaints",
+            "assigned_reviewer_name": KHAN,
+            "in_progress_count": 2,
+            "in_progress_on_hold_count": 1,
+            "actions_in_progress_count": 1,
+            "oldest_in_progress_days": 10.0,
+            "reportable_last_28_days_count": 2,
+            # Two in hand at half a Case a week.
+            "weeks_of_work": 4.0,
+            "as_of_utc": AS_OF,
+        },
+        {
+            "brand": UNKNOWN_BRAND,
+            "case_type": "complaints",
+            "assigned_reviewer_name": JONES,
+            "in_progress_count": 1,
+            "in_progress_on_hold_count": 0,
+            "actions_in_progress_count": 0,
+            "oldest_in_progress_days": None,
+            "reportable_last_28_days_count": 0,
+            "weeks_of_work": None,
+            "as_of_utc": AS_OF,
+        },
+    ]
+
+
+def _appeal(case_id, appeal_id, state, verdict=None):
+    return {
+        "case_id": case_id,
+        "case_type": "complaints",
+        "appeal_id": appeal_id,
+        "raised_at": "2026-08-01T09:00:00+00:00",
+        "state": state,
+        "resolution_verdict": verdict,
+        "resolution_at": None,
+        "cited_question_ids_json": "[]",
+    }
+
+
+def test_appeal_rate_counts_appeals_onto_the_cases_reportable_month():
+    cases = [
+        _case("a1", "Completed", reportable_at="2026-07-06T09:00:00+00:00"),
+        _case("a2", "Completed", reportable_at="2026-07-20T09:00:00+00:00"),
+        _case("a3", "Actions In Progress", reportable_at="2026-08-02T09:00:00+00:00"),
+        # Void: never a check, so neither it nor its Appeal is counted.
+        _case("a4", "Void", reportable_at="2026-07-10T09:00:00+00:00"),
+    ]
+    appeals = [
+        _appeal("a1", "ap1", "resolved", "agreed"),
+        _appeal("a1", "ap2", "resolved", "rejected"),
+        _appeal("a3", "ap3", "underReview"),  # open until resolved
+        _appeal("a4", "ap4", "resolved", "agreed"),
+    ]
+    result = _rows(
+        metrics.appeal_rate_by_reviewer(
+            _current(cases), given_rows(appeals).read(), as_of=AS_OF
+        )
+    )
+
+    assert [
+        (
+            r["reportable_month"],
+            r["reportable_count"],
+            r["appealed_case_count"],
+            r["appeal_count"],
+            r["open_appeal_count"],
+            r["agreed_appeal_count"],
+            r["rejected_appeal_count"],
+        )
+        for r in result
+    ] == [
+        ("2026-07", 2, 1, 2, 0, 1, 1),
+        ("2026-08", 1, 1, 1, 1, 0, 0),
+    ]
+    assert {r["assigned_reviewer_name"] for r in result} == {KHAN}
+
+
+def test_appeal_rate_with_no_appeals_still_counts_the_reportable_cases():
+    cases = [_case("a1", "Completed", reportable_at="2026-07-06T09:00:00+00:00")]
+    empty = Dataset.from_pandas(pd.DataFrame(columns=metrics.APPEAL_COLUMNS))
+    [row] = _rows(metrics.appeal_rate_by_reviewer(_current(cases), empty, as_of=AS_OF))
+
+    assert (row["reportable_count"], row["appeal_count"]) == (1, 0)
+
+
 def test_every_metric_carries_syncs_snapshot_instant_and_refuses_an_empty_one():
     with pytest.raises(ValueError, match="case_current is empty"):
         metrics.snapshot_as_of(Dataset.from_pandas(pd.DataFrame(columns=["as_of_utc"])))
@@ -726,7 +1323,7 @@ BANK = [
 ]
 
 
-def _answer(case_id: str, question_id: str, value_json) -> dict[str, object]:
+def _judged_answer(case_id: str, question_id: str, value_json) -> dict[str, object]:
     return {
         "case_id": case_id,
         "case_type": "complaints",
@@ -738,16 +1335,16 @@ def _answer(case_id: str, question_id: str, value_json) -> dict[str, object]:
 
 
 PASS_RATE_ANSWERS = [
-    _answer("c1", "q-a", "Good"),
-    _answer("c2", "q-a", "Good with process enhancement"),
-    _answer("c4", "q-a", "Poor"),
-    _answer("c3", "q-a", "Poor with harm"),  # void Case: not counted
-    _answer("c1", "q-b", '["Process", "Training"]'),  # one fail, not two
-    _answer("c2", "q-b", '["NA"]'),
-    _answer("c4", "q-b", ""),
-    _answer("c1", "q-c", "Whatever"),
-    _answer("c2", "q-c", "NA"),
-    _answer("c4", "q-c", "[]"),
+    _judged_answer("c1", "q-a", "Good"),
+    _judged_answer("c2", "q-a", "Good with process enhancement"),
+    _judged_answer("c4", "q-a", "Poor"),
+    _judged_answer("c3", "q-a", "Poor with harm"),  # void Case: not counted
+    _judged_answer("c1", "q-b", '["Process", "Training"]'),  # one fail, not two
+    _judged_answer("c2", "q-b", '["NA"]'),
+    _judged_answer("c4", "q-b", ""),
+    _judged_answer("c1", "q-c", "Whatever"),
+    _judged_answer("c2", "q-c", "NA"),
+    _judged_answer("c4", "q-c", "[]"),
 ]
 
 
@@ -926,7 +1523,7 @@ def test_a_rule_is_checked_against_the_bank_even_with_nothing_to_judge():
 
 
 def test_answers_on_a_case_type_no_rule_covers_fail_the_run_naming_it():
-    stray = _answer("c1", "q-x", "Good") | {"case_type": "claims"}
+    stray = _judged_answer("c1", "q-x", "Good") | {"case_type": "claims"}
     bank = BANK + [_question("q-x", OUTCOME_OPTIONS, slug="claims")]
 
     with pytest.raises(ValueError, match=r"no PassRule covers: \['claims'\]"):
@@ -934,7 +1531,7 @@ def test_answers_on_a_case_type_no_rule_covers_fail_the_run_naming_it():
 
 
 def test_an_answer_on_a_question_absent_from_the_bank_fails_the_run_naming_it():
-    stray = _answer("c1", "q-gone", "Good")
+    stray = _judged_answer("c1", "q-gone", "Good")
 
     with pytest.raises(ValueError, match=r"absent from the current Question Bank"):
         _pass_rate(answers=PASS_RATE_ANSWERS + [stray])
@@ -944,7 +1541,7 @@ def test_an_answer_on_a_question_absent_from_the_bank_fails_the_run_naming_it():
 
 
 def test_answers_on_void_cases_are_not_judged():
-    only_void = [_answer("c3", "q-a", "Poor with harm")]
+    only_void = [_judged_answer("c3", "q-a", "Poor with harm")]
 
     assert _pass_rate(answers=only_void) == []
 
@@ -977,7 +1574,7 @@ def test_the_declared_rules_are_complete_against_the_bundled_complaints_bank():
     # The real bank, as the pipeline reads it: every outcome it declares is
     # classified by every declared rule, so a bank edit surfaces here first.
     bank = rows_of(QuestionBankStore().qb_reader("complaints").read())
-    answers = [_answer("c1", bank[0]["id"], "Good")]
+    answers = [_judged_answer("c1", bank[0]["id"], "Good")]
 
     result = _pass_rate(answers=answers, bank=bank, rules=(STANDARD, STRICT))
 
@@ -1002,15 +1599,39 @@ def base_dir(tmp_path):
     )
 
 
+# A Case past its Remediation Due Date, seeded for the end-to-end test only.
+PAST_DUE_REMEDIATION = _case(
+    "c5",
+    "Actions In Progress",
+    responsible_party_name="P.ONE",
+    reportable_at="2026-07-30T09:00:00+00:00",
+    remediation_due_date="2026-08-13T00:00:00+00:00",
+)
+PAST_DUE_ANSWER = {
+    "case_id": "c5",
+    "case_type": "complaints",
+    "question_id": "q-cmp-0001",
+    "value_json": "Poor",
+    "remediation_required": "yes",
+    "remediation_status": None,
+}
+PAST_DUE_ACTION = {
+    "case_id": "c5",
+    "case_type": "complaints",
+    "question_id": "q-cmp-0001",
+    "action_id": "a9",
+}
+
+
 def _seed_sync(base_dir) -> None:
     sync = medallion(StoreRegistry(base_dir), SYNC_SUBJECT)
     sync.silver.writer("case_version", Refresh()).write(
         Dataset.from_pandas(pd.DataFrame(HISTORY))
     )
     for table, rows in (
-        ("case_current", CURRENT),
-        ("answer", ANSWERS),
-        ("answer_action", ACTIONS),
+        ("case_current", [*CURRENT, PAST_DUE_REMEDIATION]),
+        ("answer", [*ANSWERS, PAST_DUE_ANSWER]),
+        ("answer_action", [*ACTIONS, PAST_DUE_ACTION]),
         ("appeal", APPEALS),
         ("conversation_message", MESSAGES),
     ):
@@ -1044,8 +1665,9 @@ def test_main_reads_sync_and_refreshes_every_table_through_the_migrated_path(
     ]
     assert hold["open_hold_count"] == 1
 
-    # Judged against the bundled complaints bank: c1 answered Poor and c4
-    # Good with process enhancement on q-cmp-0001, c1 Good on q-cmp-0002.
+    # Judged against the bundled complaints bank: c1 and c5 answered
+    # Poor and c4 Good with process enhancement on q-cmp-0001, c1 Good on
+    # q-cmp-0002.
     pass_rate = read_rows(gold, "answer_pass_rate_current")
     assert [
         (
@@ -1057,9 +1679,9 @@ def test_main_reads_sync_and_refreshes_every_table_through_the_migrated_path(
         )
         for r in pass_rate
     ] == [
-        ("standard", "q-cmp-0001", 1, 1, 0.5),
+        ("standard", "q-cmp-0001", 1, 2, 0.3333),
         ("standard", "q-cmp-0002", 1, 0, 1.0),
-        ("strict", "q-cmp-0001", 0, 2, 0.0),
+        ("strict", "q-cmp-0001", 0, 3, 0.0),
         ("strict", "q-cmp-0002", 1, 0, 1.0),
     ]
     for row in pass_rate:

@@ -22,18 +22,25 @@ from pipelines.sharepoint_cases.gold import (
     DETAIL_AGGREGATES,
     DETAIL_TABLES,
     GOLD_TABLES,
+    PERSON_CURRENT_TABLE,
 )
-from pipelines.sharepoint_cases.pipeline import FEED_NAME
+from pipelines.sharepoint_cases.pipeline import FEED_NAME, PERSON_TABLE
 from tests._sharepoint_cases_fixtures import COMPLAINTS, FakeListClient, run
 from tests.framework_testing import RecordingRunLog
 
 RAW = f"raw:{COMPLAINTS.case_type}"
 SILVER = f"silver:{COMPLAINTS.case_type}"
 SILVER_DETAIL = tuple(f"{SILVER}:{table}" for table in DETAIL_TABLES)
+SILVER_PERSON = f"{SILVER}:{PERSON_TABLE}"
 GOLD = tuple(f"gold:{table}" for table in GOLD_TABLES)
 # The gold tables reduced on a declared grain -- the ones that validate it.
 GOLD_KEYED = tuple(f"gold:{table}" for table in (CURRENT_TABLE, *DETAIL_TABLES))
-GOLD_AGGREGATES = tuple(prefix for prefix in GOLD if prefix not in GOLD_KEYED)
+# Republished from a silver table already one row per person: nothing to
+# reduce, but its grain is still checked.
+GOLD_PERSON = f"gold:{PERSON_CURRENT_TABLE}"
+GOLD_AGGREGATES = tuple(
+    prefix for prefix in GOLD if prefix not in (*GOLD_KEYED, GOLD_PERSON)
+)
 
 # ``enforce``'s three steps, in the order it promises: coerce first, so the
 # rules judge typed values; quarantine next, so a breach is routed aside rather
@@ -71,7 +78,7 @@ def assert_in_order(steps: list[str], *expected: str) -> None:
 
 
 def test_every_table_reads_first_and_writes_last(recorded):
-    for prefix in (RAW, SILVER, *SILVER_DETAIL, *GOLD):
+    for prefix in (RAW, SILVER, *SILVER_DETAIL, SILVER_PERSON, *GOLD):
         steps = steps_of(recorded, prefix)
         assert steps, prefix
         assert steps[0] == "read", (prefix, steps)
@@ -95,7 +102,7 @@ def test_every_silver_table_is_enforced_in_order_before_it_writes(recorded):
     # is shorthand for the sequence, not a step of its own. Whether a table
     # spells them out (answer_capture drops raw_value between the quarantine
     # and the validate) or calls the shorthand, the order is the same promise.
-    for prefix in (SILVER, *SILVER_DETAIL):
+    for prefix in (SILVER, *SILVER_DETAIL, SILVER_PERSON):
         steps = steps_of(recorded, prefix)
         assert_in_order(steps, "read", *ENFORCE, "write")
 
@@ -104,6 +111,25 @@ def test_silver_settles_the_case_type_before_it_is_enforced(recorded):
     # The declared Case Type replaces the cell before any rule reads it: gold
     # keys on it, so it must be the settled value that is validated.
     assert_in_order(steps_of(recorded, SILVER), "rename", "case-type", "coerce")
+
+
+def test_silver_reduces_every_person_to_the_bare_account_before_it_is_enforced(
+    recorded,
+):
+    # The bare account is what the rules and the stored row see; the details
+    # the reduction drops go to the person table instead.
+    assert_in_order(
+        steps_of(recorded, SILVER),
+        "rename",
+        "bare-accounts",
+        "drop-sightings",
+        "coerce",
+    )
+
+
+def test_the_person_table_merges_what_it_knows_before_it_is_enforced(recorded):
+    steps = steps_of(recorded, SILVER_PERSON)
+    assert_in_order(steps, "people-seen", "read-known", "merge-known", "coerce")
 
 
 def test_every_silver_detail_table_explodes_before_it_is_enforced(recorded):
@@ -153,3 +179,14 @@ def test_every_gold_table_reduces_to_one_observation_or_one_count(recorded):
 def test_the_detail_aggregates_are_named_to_a_published_detail_table():
     assert set(DETAIL_AGGREGATES.values()) <= set(DETAIL_TABLES)
     assert set(DETAIL_AGGREGATES) <= set(GOLD_TABLES)
+
+
+def test_the_person_table_is_republished_with_its_grain_checked(recorded):
+    # Silver already merged each person to one row, so gold stamps and checks
+    # it rather than reducing it again.
+    assert steps_of(recorded, GOLD_PERSON) == [
+        "read",
+        "stamp-as-of",
+        "unique-validate",
+        "write",
+    ]

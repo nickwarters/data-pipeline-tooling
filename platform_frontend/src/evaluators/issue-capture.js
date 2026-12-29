@@ -1,6 +1,13 @@
 // @ts-check
 import { evalCondition, evaluate } from './applicability-evaluator.js';
 import { isFailure } from './failure-evaluator.js';
+import { captureDisplayText, isEmptyCaptureValue } from './capture-values.js';
+import { getCaptureFieldType } from '../capture-fields/registry.js';
+
+// Re-exported from their leaf home so this module stays the one import a
+// caller needs for capture, while the field types can read them without
+// importing back into here.
+export { captureDisplayText, isEmptyCaptureValue } from './capture-values.js';
 
 /** @typedef {import('../sharepoint-client.js').Answer} Answer */
 /** @typedef {import('../sharepoint-client.js').QuestionDefinition} QuestionDefinition */
@@ -51,93 +58,30 @@ export function findCaptureField(groups, key) {
  * What one Issue Capture Field holds: a string for the four text/choice types,
  * a person for a `person` field.
  *
- * @typedef {string | { loginName: string, displayName: string }} CaptureValue
+ * @typedef {string | { loginName: string, displayName: string, domain?: string, email?: string }} CaptureValue
  */
 
 /**
- * Whether a value is a person: an object carrying both an account and a name.
- * Both must be present and non-empty — a half-filled person would render as a
- * blank chip.
+ * Rejects a write the field cannot hold, naming the field. Each field type says
+ * what it may hold, so this asks the type rather than branching on it.
  *
- * @param {unknown} value
- * @returns {value is { loginName: string, displayName: string }}
- */
-function isPerson(value) {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return false;
-  }
-  const { loginName, displayName } = /** @type {Record<string, unknown>} */ (
-    value
-  );
-  return (
-    typeof loginName === 'string' &&
-    loginName !== '' &&
-    typeof displayName === 'string' &&
-    displayName !== ''
-  );
-}
-
-/**
- * Whether a capture value counts as "nothing recorded" — the one definition the
- * write path (which deletes the key rather than storing emptiness) and the
- * completion gate (which asks whether a required field is filled) both read.
- *
- * Only an absent value or empty text is nothing. Anything else is something,
- * which is what keeps a malformed write a rejection rather than a silent
- * delete: emptiness clears a field, it does not excuse a value the field
- * cannot hold.
- *
- * @param {unknown} value
- * @returns {boolean}
- */
-export function isEmptyCaptureValue(value) {
-  return value === null || value === undefined || value === '';
-}
-
-/**
- * How one stored capture value reads as text, whatever it holds.
- *
- * Total on purpose, and deliberately not given the field's declared type: a
- * Case saved before `person` fields were built holds a plain string under a
- * person key, because the control fell through to a text box then. Only the
- * write path judges what a field may hold; a reader shows what is there.
- *
- * @param {unknown} value
- * @returns {string}
- */
-export function captureDisplayText(value) {
-  if (typeof value === 'string') return value;
-  return isPerson(value) ? value.displayName : '';
-}
-
-/**
- * Rejects a write the field cannot hold, naming the field. Choice values are
- * checked against the declared options; a person must be a whole person; every
- * other type takes a string and nothing else.
+ * A field declaring a type this framework does not know is held to the text
+ * rule, which is what every field was held to before any type had a module of
+ * its own. `verify-config.js` refuses a Case Type declaring an unknown type, so
+ * the only way here is a field that declares none at all.
  *
  * @param {CaptureField} field
  * @param {CaptureValue} value
  */
 function validateCaptureWrite(field, value) {
-  if (field.type === 'person') {
-    if (!isPerson(value)) {
-      throw new Error(
-        `Invalid value for person Issue Capture Field "${field.key}" — expected an account and a display name.`
-      );
-    }
+  const type = getCaptureFieldType(field.type);
+  if (type) {
+    type.validate(field, value);
     return;
   }
   if (typeof value !== 'string') {
     throw new Error(
       `Invalid value for ${field.type} Issue Capture Field "${field.key}" — expected text.`
-    );
-  }
-  if (
-    (field.type === 'select' || field.type === 'radio') &&
-    !(field.options ?? []).includes(value)
-  ) {
-    throw new Error(
-      `Invalid value "${value}" for ${field.type} Issue Capture Field "${field.key}".`
     );
   }
 }

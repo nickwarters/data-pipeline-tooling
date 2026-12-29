@@ -9,8 +9,8 @@ Before doing any non-trivial work in this repo, read:
 1. **[CONTEXT.md](./CONTEXT.md)** — domain language. Use these terms exactly when discussing or coding (`Case Type`, `Question Definition`, `Applicable Question`, `Answer`, `Remediation Action`, `Reviewer`, `Responsible Party`, `Case Type Owner`, `Conversation`, `Outcome`).
 2. **[docs/guide/add-a-page.md](./docs/guide/add-a-page.md)** — the one-page
    authoring path: state → `h()`/`svg()`, actions, effects, route entry, and tests.
-3. **[docs/adr/](./docs/adr/)** — 52 architecture decisions, numbered
-   (`0001`–`0052`). Read the status before relying on an older decision, and do
+3. **[docs/adr/](./docs/adr/)** — 58 architecture decisions, numbered
+   (`0001`–`0058`). Read the status before relying on an older decision, and do
    not deviate from an accepted ADR without surfacing the deviation explicitly.
 
 ## Project overview
@@ -19,7 +19,7 @@ Vanilla JavaScript, HTML, and CSS framework for a Case Review Platform frontend 
 
 ## Architecture in one screen
 
-- **SPA shell, hash routing, page independence**. One `.aspx` host page, one Content Editor, one `app.js`. The route table in `setup/register-routes.js` is the one place that names a page module, and it holds each one as a static `import` on the entry's `page` key (ADR-0042). `#/question-bank` is the single exception and keeps its `load` thunk: largest subsystem in the app, only a Maintainer opens it, and the thunk is the seam `AppContext.loadQuestionBankEditor` swaps. So the boot graph now does depend on every page but that one — a page that throws while its module is _evaluated_ is fatal to boot. What is contained is unchanged from there on. If a page module fails to load (broken, missing), the router (`lib/router.js`) catches it inside an async `navigate()`, logs it, and renders a plain-DOM `cora-route-error` panel into the route container; the nav lives outside that container and stays usable, so one broken page cannot break another or the boot. A navigation sequence token discards a stale mount that resolves after the user has already navigated on; `core/store-route.js` holds the matching token, so a page module that resolves late creates no slice and writes nothing. Registration is likewise isolated: `registerRoutes()` catches per entry, so one route failing to register costs only its own route. **Case Type modules are contained the same way (#493):** `loadCaseTypeSources()` in `setup/resolve-eligible-case-types.js` catches per slug, so a Case Type module that throws when it is evaluated is logged and DROPPED — it yields no `CaseTypeSource`, therefore appears in no `caseSources`/`journeyCaseSources`/allocation source in any partial form (containment can only narrow access, never widen it) — and every other Case Type still boots. Because a silently vanishing Case Type is indistinguishable from "no Cases assigned", boot names the dropped Case Types once in a non-blocking `cora-banner cora-banner-warning` notice (`setup/case-type-unavailable-banner.js`), mounted beside the UAT badge; nothing else in the app is hidden or gated by it. **Removal recipe — deleting a page is:** delete the page file (`src/pages/<page>.js`) + its entry in the `routeTable()` in `setup/register-routes.js` + its nav link. Still three steps; what changed is that forgetting the second one now fails `tsc`, `npm run verify` and boot loudly, where it used to cost one route quietly at runtime. `tests/component-layering-contract.test.js` enforces the layering: no file outside `src/pages/` may name a page module at all, static or dynamic, except the route table — and the route table's one dynamic page specifier must be the Question Bank editor. **The rest of boot is one static graph (#575).** Only two deferrals remain: the route table's Question Bank page thunk and the per-slug Case Type importer thunks. The nav in `setup/app-chrome.js` is static, and its failure is fatal. Everything else `src/app.js` needs is a header import, because a module whose failure kills boot gained nothing from being lazy except a serial chain of round trips. Boot's last line of defence is `boot().catch(renderBootError)` — `src/lib/boot-error-panel.js` renders a `cora-boot-error` alert panel, the same one `app-chrome.js` uses for its fatal-nav path, so a failed boot is visible instead of console-only. Its honest limit: a module in the static graph that throws while being _evaluated_ does so before that catch is registered, so the panel covers boot's body, not boot's module graph; covering that would need a fallback element in the host page that a successful boot clears, which is not done. The same contract test is the ratchet — `src/app.js` must contain no `import(` and must wire `renderBootError`.
+- **SPA shell, hash routing, page independence**. One `.aspx` host page, one Content Editor, one `app.js`. `APP_CONFIG.pagePlugins` in `src/app-config.js` — the composition root — is the one place that names a page module, and it holds each one as a static `import` on the entry's `page` key (ADR-0042 as amended by ADR-0054). An entry carries everything true of that page: its `paths`, an optional `guard`, its `nav` item, and a `defaultFor` landing rule ranked by `defaultForOrder` (ADR-0055). Every predicate is a pure function of `Capabilities`, so a nav item defaults its audience to the route's own guard rather than restating it, and the bounce a `false` guard causes belongs to the engine — `setup/register-routes.js`, which binds those entries to the boot context, registers them, and derives `navItemsFor()` and `resolveDefaultLandingPath()`. It names no page. `components/sections/cora-app-nav.js` draws the items it is handed and reads no capability. `#/question-bank` is the single exception and keeps its `load` thunk: largest subsystem in the app, only a Maintainer opens it, and the thunk is the seam `AppContext.loadQuestionBankEditor` swaps. So the boot graph now does depend on every page but that one — a page that throws while its module is _evaluated_ is fatal to boot. What is contained is unchanged from there on. If a page module fails to load (broken, missing), the router (`lib/router.js`) catches it inside an async `navigate()`, logs it, and renders a plain-DOM `cora-route-error` panel into the route container; the nav lives outside that container and stays usable, so one broken page cannot break another or the boot. A navigation sequence token discards a stale mount that resolves after the user has already navigated on; `core/store-route.js` holds the matching token, so a page module that resolves late creates no slice and writes nothing. Registration is likewise isolated: `registerRoutes()` catches per entry, so one route failing to register costs only its own route. **Case Type modules are contained the same way (#493):** `loadCaseTypeSources()` in `setup/resolve-eligible-case-types.js` catches per slug, so a Case Type module that throws when it is evaluated is logged and DROPPED — it yields no `CaseTypeSource`, therefore appears in no `caseSources`/`journeyCaseSources`/allocation source in any partial form (containment can only narrow access, never widen it) — and every other Case Type still boots. Because a silently vanishing Case Type is indistinguishable from "no Cases assigned", boot names the dropped Case Types once in a non-blocking `cora-banner cora-banner-warning` notice (`setup/case-type-unavailable-banner.js`), mounted beside the UAT badge; nothing else in the app is hidden or gated by it. **Removal recipe — deleting a page is:** delete the page file (`src/pages/<page>.js`) + its entry in `APP_CONFIG.pagePlugins` in `src/app-config.js` + its nav link. Still three steps; what changed is that forgetting the second one now fails `tsc`, `npm run verify` and boot loudly, where it used to cost one route quietly at runtime. `tests/component-layering-contract.test.js` enforces the layering: no file outside `src/pages/` may name a page module at all, static or dynamic, except the composition root — and its one dynamic page specifier must be the Question Bank editor. That privilege is one named file, never a directory. **The rest of boot is one static graph (#575).** Only two deferrals remain: the composition root's Question Bank page thunk and the per-slug Case Type importer thunks. The nav in `setup/app-chrome.js` is static, and its failure is fatal. Everything else `src/app.js` needs is a header import, because a module whose failure kills boot gained nothing from being lazy except a serial chain of round trips. Boot's last line of defence is `boot().catch(renderBootError)` — `src/lib/boot-error-panel.js` renders a `cora-boot-error` alert panel, the same one `app-chrome.js` uses for its fatal-nav path, so a failed boot is visible instead of console-only. Its honest limit: a module in the static graph that throws while being _evaluated_ does so before that catch is registered, so the panel covers boot's body, not boot's module graph; covering that would need a fallback element in the host page that a successful boot clears, which is not done. The same contract test is the ratchet — `src/app.js` must contain no `import(` and must wire `renderBootError`.
 - **Store-driven pure views in light DOM.** Each application route owns state
   shaped as `{ chrome, routes }`. Pages export `createRouteSlice()` with initial
   state, a reducer, and a pure `state → h()`/`svg()` view. Event callbacks dispatch
@@ -42,15 +42,50 @@ Vanilla JavaScript, HTML, and CSS framework for a Case Review Platform frontend 
   `listRoadmapItems()` takes none, so wrapping it would read as covered while
   cancelling nothing. The contract test names that exemption and fails if it
   stops being true.
-- **Case Review Sections are data plus a panel renderer.** `lib/section-registry.js`
-  (ADR-0032) says which Sections exist and in what order; `pages/cora-case-review/section-panels.js`
-  says how each one's panel is filled, keyed by Section id — including the
-  Summary-owned completion control and Case Details-owned Void control — the render loop in
-  `cora-case-review.js` never branches on the id. **Adding a Section recipe:** an
-  entry in `SECTION_REGISTRY` + its `MATRIX` access row in `services/section-access.js`
-  - its `DEFAULT_SECTION_LABELS` `{ tab, heading }` pair + a `SECTION_PANELS` renderer. `tsc` demands
-    the first three; `tests/section-panels.test.js` demands the fourth. The panel map
-    lives with the page, not the registry, because `src/lib/` must not import `src/pages/**`.
+- **Case Review Sections declare themselves (ADR-0053), and the application
+  composes them (ADR-0054).** A Section is one module under
+  `src/sections/<name>/<name>-plugin.js` carrying everything about it: its id,
+  tab and Summary placement, default copy, per-Case-Type access rule and view.
+  `src/app-config.js` — the composition root — is the one place that says which
+  Sections this application is made of, and every derived structure
+  (`sectionIds`, `summaryBlockIds`, the default labels, and the `Section` id
+  union) is projected from that list. Nothing restates a Section's facts
+  anywhere else. Each plugin uses `@satisfies` rather than `@type` so its
+  literal `id` survives inference; that is what lets the type union come from
+  the plugins instead of a second table, and a widening `@type` on
+  `APP_CONFIG.sectionPlugins` silently turns it into `string`.
+  A Section owns its own **state and writes** too: `route.sections[<id>]` is
+  its slice and it is handed only that one, `reduce` is its transition,
+  `createActions` is its callbacks (built once per mount), and `writes` is the
+  short list of Case Row columns it may persist through the `persist` /
+  `persistBlob` seam. **Whether a Section may declare a field the framework
+  owns: no.** `status`, `assignedReviewer`, `responsibleParty` and the
+  lifecycle stamps are refused whatever a plugin declares — the first three
+  because `snapshot.machine` and access resolution answer from a copy of the
+  row frozen at load, the rest because `CaseMachine` is their writer. The
+  declaration is data on the plugin and never Case Type configuration, and
+  `verify-config` refuses a descriptor that tries: a Case Type may enable a
+  Section, not widen what it writes.
+  A Section also draws its own **Summary block**: a plugin declaring
+  `summaryBlock: true` supplies a `summaryView`, and `summary-view.js` names no
+  Section — it delegates and resolves each block's heading. There is no
+  id-to-renderer switch left; ADR-0053 records why one survived its own
+  decommissioning for a month.
+  `src/sections/registry.js` is the **engine**: it imports no plugin and no
+  config, and boot hands it the list with `configureSections()` before anything
+  mounts. A read before that **throws** — there is nothing to fall back to, and
+  an empty registry would answer "every Section is hidden", which denies access
+  to every Case and renders a blank application with nothing in the console. A
+  test that reads a Section therefore composes one first, via
+  `tests/helpers/configure-sections.js`; composing again is also how it puts
+  back what it composed, so there is no separate reset.
+  **Adding a Section recipe:** author the plugin module, then add one import and
+  one entry to `src/app-config.js`. A build step is banned
+  (ADR-0041), so nothing can discover modules at runtime — naming it once in the
+  composition root is irreducible, and it is the same file that names a page. Enabling it for a Case Type is that Case Type's
+  `sections` entry, since the descriptor is an allow-list, and
+  `scripts/scaffold_case_type.py` carries the template new Case Types are
+  scaffolded from.
 - **One authoring model.** Views are synchronous and side-effect free. They do
   not import clients or persistence services. Start with
   [`docs/guide/add-a-page.md`](./docs/guide/add-a-page.md); use
@@ -76,9 +111,9 @@ Vanilla JavaScript, HTML, and CSS framework for a Case Review Platform frontend 
   the shape of a page, and the
   [render loop explainer](./docs/render-loop-explainer.html) for the runtime
   mechanics — dispatch, reducer, view, and how `render()` commits.
-- **Case Type config as JS modules; Question Bank content as SharePoint-hosted text artifacts.** One module per Case Type under `case-types/{slug}.js`, lazy-loaded via `case-types/manifest.js`. Question Bank content (Question Definitions, labels, and Outcome vocabulary) lives in `case-types/banks/{slug}.txt`, stored in the SharePoint Style Library and loaded through `case-types/load-bank.js` as part of the Case Type config. There is no shared Question Definitions list and no planned runtime join to one. `HttpSharePointClient`/`MockSharePointClient` expose `getBankVersion`/`getVersionedExport` for ADR-0021's immutable, point-in-time exports on reportable Cases. **Both read the same files**: the bank and each published version are `.txt` artifacts in `case-types/banks/`, named by `src/lib/bank-artifacts.js` and resolved relative to the module that reads them — so a deploy reads its own artifacts and there is no second per-environment path to declare. **The bank declares its own version**: `version` in `{slug}.txt` is the identifier the reportable milestone stamps onto a Case, read verbatim and never recomputed, and the bank's `history` is the ordered timeline of every version it has been published as; both are hand-maintained and `scripts/verify-config.js` holds them to the files on disk (declared version published and content-matching, history complete in both directions). The mock reads those artifacts itself rather than being seeded with copies, so the dev loop and a deploy cannot disagree about what a version contains; a test may still hand it explicit versions, which win over the files. Two fixture Cases are stamped against older versions and open against the questions they were reviewed with, one of which no longer exists in the live bank. Editing a bank means publishing the new version — declare an identifier and save the copy by hand, or let `node scripts/publish-bank.js` mint one; the gate fails if the bank's content has moved past the version it declares, because a Case completed against it would freeze on the published content rather than what was reviewed.
+- **Case Type config as JS modules; Question Bank content as SharePoint-hosted text artifacts.** One module per Case Type under `case-types/{slug}.js`, declared in `case-types/entries.js` — which `APP_CONFIG.caseTypes` names — and lazy-loaded via the live registry in `case-types/manifest.js`. Every Case Type is reached through a thunk, deliberately and unlike the Sections and pages beside it in the config: `slug` and `displayName` have to be readable without evaluating a Case Type module, because the boot-critical synchronous permissions config composes three SharePoint group names from the display name. Question Bank content (Question Definitions, labels, and Outcome vocabulary) lives in `case-types/banks/{slug}.txt`, stored in the SharePoint Style Library and loaded through `case-types/load-bank.js` as part of the Case Type config. There is no shared Question Definitions list and no planned runtime join to one. `HttpSharePointClient`/`MockSharePointClient` expose `getBankVersion`/`getVersionedExport` for ADR-0021's immutable, point-in-time exports on reportable Cases. **Both read the same files**: the bank and each published version are `.txt` artifacts in `case-types/banks/`, named by `src/lib/bank-artifacts.js` and resolved relative to the module that reads them — so a deploy reads its own artifacts and there is no second per-environment path to declare. **The bank declares its own version**: `version` in `{slug}.txt` is the identifier the reportable milestone stamps onto a Case, read verbatim and never recomputed, and the bank's `history` is the ordered timeline of every version it has been published as; both are hand-maintained and `scripts/verify-config.js` holds them to the files on disk (declared version published and content-matching, history complete in both directions). The mock reads those artifacts itself rather than being seeded with copies, so the dev loop and a deploy cannot disagree about what a version contains; a test may still hand it explicit versions, which win over the files. Two fixture Cases are stamped against older versions and open against the questions they were reviewed with, one of which no longer exists in the live bank. Editing a bank means publishing the new version — declare an identifier and save the copy by hand, or let `node scripts/publish-bank.js` mint one; the gate fails if the bank's content has moved past the version it declares, because a Case completed against it would freeze on the published content rather than what was reviewed.
 - **JSDoc + `tsc --checkJs` for types**. No `.ts` files; the deployed JS is the source JS. `npm run check` runs `tsc --noEmit --checkJs --allowJs`.
-- **Per-Case-Type `showWhen` graph + `outcome` function**. Applicability is data (declarative `showWhen`); outcome is code (exported function). Same module, one place to look.
+- **Per-Case-Type `showWhen` graph + `outcome` function**. Applicability is data (declarative `showWhen`); outcome is code (exported function). Same module, one place to look. A Case Type may also declare `selectQuestions(questions, details)`, which narrows its bank per Case by that Case's own attributes before `showWhen` runs (ADR-0056). It is code, applied once by `CaseLoader`; Answers to the questions it drops are dropped on load.
 - **Case storage: everything on the Case row**. `Answers` and `Conversation` as JSON blobs on a per-Case-Type SharePoint list row. Notes as plain text. Field-level PATCH only.
 - **Auto-save: 1500ms debounce + ETag concurrency**. A single `SaveQueue`
   primitive owns writes; views never call `fetch` directly.
@@ -298,6 +333,15 @@ be identical, which is the cheapest proof the rebase did not lose anything.
 ```
 src/
   app.js                        # entry point
+  app-config.js                 # THE composition root: the one place naming what this application
+                                #   is made of — its Sections (APP_CONFIG.sectionPlugins, and the
+                                #   Section id union projected from them), its pages
+                                #   (APP_CONFIG.pagePlugins, every hash route and the module behind
+                                #   it, statically imported bar the Question Bank thunk), and its
+                                #   Case Types (APP_CONFIG.caseTypes, thunks — see
+                                #   case-types/entries.js for why that asymmetry is load-bearing).
+                                #   The one file the layering contract lets name a page module
+                                #   (ADR-0054)
   sharepoint-client.js          # shared typedefs (SharePointClient interface)
 
   lib/                          # framework-level primitives (no domain knowledge)
@@ -315,7 +359,9 @@ src/
     boot-error-panel.js         # cora-boot-error: the "boot did not finish" panel, shared by app.js and app-chrome's fatal-nav path (#575)
     capture-engine.js
     case-loader.js              # loads a Case Review page and hands it over once via toStoreSnapshot() (was case-review-view-model.js, #555)
-    case-machine.js
+    case-lifecycle-view.js      # what snapshot.machine IS: what a viewer may do to a loaded Case,
+                                #   derived once from the resolved Section access map. Plain data —
+                                #   no instance in route state, and no transitions on it
     case-route-links.js
     case-statuses.js            # CASE_STATUS: the persisted Case lifecycle values — do not change them
     chart-tooltip.js            # delegated HTML-over-SVG tooltip controller for grouped chart marks
@@ -329,6 +375,10 @@ src/
     local-calendar.js           # THE crossing between an instant and a browser-local calendar
                                 #   date: toLocalDateKey/startOfLocalDay plus date-key arithmetic
     navigate.js                 # navigateTo/redirectTo: the only writers of location.hash (#519)
+    page-title.js               # THE writer of document.title ("<parts> — CORA"); every route
+                                #   mount sets it from the plugin's title/nav label, and the Case
+                                #   page retitles with Reference · Case Type once loaded, which is
+                                #   the text Edge pastes for a copied link
     people-search.js            # debounced, mount-lifetime-checked directory search shared by every
                                 #   people picker; reports every outcome (idle/loading/success/error)
                                 #   through one callback, and owns the PeopleSearchState shape
@@ -337,9 +387,14 @@ src/
     response-options.js         # single source of truth for response options + the NA_VALUE literal (#391)
     route-error-panel.js        # shared route-failure panel, used by router.js and core/store-route.js (#437)
     router.js                   # hash-based SPA router
-    section-labels.js           # DEFAULT_SECTION_LABELS + per-Case-Type sectionLabels overrides
-    section-registry.js         # ADR-0032 single source of truth for which Sections exist and their order
+    section-labels.js           # the resolved Section display copy: each Section's own declared
+                                #   defaultLabels with a Case Type's sectionLabels overrides applied
+                                #   over the top. Derived, never restated — the constant that used to
+                                #   hold it silently won over the plugins for all ten Sections
     showwhen-tree.js            # generic showWhen tree parse/serialise/mutate (was question-bank/)
+    storable-text.js            # toStorableText: removes the invisible control characters SharePoint
+                                #   refuses to store (pasted from Word, Outlook or AI tools) before a
+                                #   write, turning soft line breaks into newlines
     void-reasons.js             # VOID_REASONS: the framework-owned Void Reason vocabulary a
                                 #   Case Type may narrow but not extend
 
@@ -363,12 +418,14 @@ src/
                                   #   status line; nothing else is ever selectable
       cora-group-progress.js      # pure per-Question-Group progress strip
       cora-grouped-bar-chart.js   # pure grouped SVG chart with keyed accessible bars
-      cora-status-banner.js       # the save-status surface (saving/reconnecting/conflict),
+      cora-status-banner.js       # the save-status surface (saving/reconnecting/failed/conflict),
                                   #   rendered in the Case Review page chrome
       cora-toast.js
     sections/                   # domain-feature units: take config, wire base components together
       cora-allocation.js          # pure allocation view and candidate loader
-      cora-app-nav.js
+      cora-app-nav.js           # the nav bar as a pure view: draws the items chrome hands it and
+                                #   reads no capability. Which links a user gets is derived from
+                                #   APP_CONFIG.pagePlugins by navItemsFor() (ADR-0055)
       cora-capture-groups.js      # pure Issue Capture Group renderer
       cora-owner-summary.js       # pure ownership-summary view and loader
     collections/                # page/tab-level assemblies mounted directly by pages
@@ -385,7 +442,7 @@ src/
     cora-case-review.js        # store slice + pure tab shell
     cora-case-review/          # store actions/effects and pure Section views
       answer-actions.js        # the pure Answer mutations; the store is the single owner (#510)
-      section-panels.js        # SECTION_PANELS: one panel renderer per tab Section, keyed by id (#512); owns tab action placement
+      section-panels.js        # shared PanelContext and PanelActions typedefs for SectionPlugins (#512, #886)
       details-view.js          # config-driven, read-only Case Details pure view (mirrors current Section behaviour)
       case-actions.js          # Answer dispatch -> unchanged SaveQueue; save status dispatch bridge
       group-outcome-view.js    # pure Group Outcome control, the Questions one Group Outcome writes to,
@@ -394,7 +451,18 @@ src/
       general-questions-view.js # pure, non-outcome-driving General Questions section (#472)
       conversation-view.js     # CASE-3 pure conversation panel + unchanged JSON-blob PATCH effect
       notes-view.js            # CASE-3 pure Notes and Case Justification view; SaveQueue remains the writer
-      summary-view.js          # CASE-4 pure configured Summary view
+      summary-view.js          # CASE-4 pure configured Summary view: the Outcome, the key dates, the
+                               #   General Questions roll-up, and the delegation to each Section's own
+                               #   summaryView. Names no Section
+      details-summary-view.js  # the Case Details Summary block, drawn by DetailsPlugin.summaryView
+      questions-summary-view.js # the Questions pass/fail counts Summary block, drawn by
+                               #   QuestionsPlugin.summaryView
+      issues-summary-view.js   # the Issues Summary block — failed Answers, their Remediation Actions
+                               #   and captured Issue detail — drawn by IssuesPlugin.summaryView
+      remediation-summary-view.js # the Remediation tracking Summary block, drawn by
+                               #   RemediationPlugin.summaryView. The resolution details follow the
+                               #   audience, exactly as the Remediation tab does
+      notes-summary-view.js    # the Notes Summary block, drawn by NotesPlugin.summaryView
       outcome-view.js          # CASE-4 configured Outcome view
       completion-actions.js    # CASE-4 CaseMachine-guarded completion state + pure Summary control; completeCase is
                                #   the shared "persist the transition and leave" write, called by
@@ -409,6 +477,25 @@ src/
       amend-outcome-view.js    # CASE-6 pure ADR-0026 Amend Outcome form and record view
     cora-case-search.js           # store-driven #/search slice: URL-held filters, one bounded
                                   #   cross-Case-Type lookup, standard Case columns
+    cora-case-support.js          # store-driven #/case-support slice, Maintainers only: find any
+                                  #   Case by reference, show its facts and Support Log, and start
+                                  #   the support actions built so far
+    case-support/
+      reassign.js                 # the Reassign action: candidates from the Case Type's reviewer
+                                  #   group, the pure form view, and the logged, If-Match guarded write
+      unassign.js                 # the Un-assign action: In-progress only, the pure form view, and the
+                                  #   logged write that returns the Case to To-allocate
+      reopen.js                   # the Reopen action: Completed only, the preview of what it does to
+                                  #   this Case, and the logged write that returns it to In-progress,
+                                  #   the Support Log keeping the completion stamps it clears
+      form-parts.js               # the reason field and submit/cancel footer every action form shares
+    cora-access.js                # store-driven #/access slice, Maintainers only: find a person,
+                                  #   show the internal roles they hold, give or remove one with a
+                                  #   reason, and read who holds each role and the Access Log
+    access/
+      access-views.js             # the pure views: shared-roles warning, picker, held roles, who
+                                  #   holds each role, and the Access Log
+      change-form.js              # the give/remove form: its state, validity and pure view
     cora-dashboard.js             # store-driven dashboard slice + descriptor-selected panels (GRID-3/4)
     cora-my-stats.js               # store-driven Reviewer Report Feed load, browser-calendar range state and controls,
                                    #   the clamped typed live-tail read, and one derivation feeding the chart,
@@ -456,6 +543,50 @@ src/
       question-bank-source.js
       simulate-panel.js         # pure golden-tested impact-simulation view
 
+  capture-fields/               # one module per Issue Capture Field TYPE
+    contract.js                 # what a type knows about itself: what a write may hold, the control
+                                #   the Reviewer edits it with, and how a caption names that control.
+                                #   Reading a stored value is deliberately NOT here
+    primitive-types.js          # text/textarea/select/radio — one adapter, because they differ only
+                                #   in whether the value comes from the declared options and how the
+                                #   caption is attached
+    person-type.js              # the `person` type: an object rather than a string, picked from the
+                                #   directory rather than typed, and two controls — a picker until
+                                #   someone is chosen, then their name plus a way back to nobody
+    registry.js                 # the type lookup. A FRAMEWORK vocabulary a Case Type selects from,
+                                #   like Void Reasons — not an application composition, so it names
+                                #   its own built-ins rather than being handed a list by app-config
+
+  sections/                     # self-declaring Case Review Sections
+    contract.js                 # the SectionPlugin contract (names no plugin, so the union can project)
+    registry.js                 # THE Section engine: holds Sections and derives from them, and
+                                #   knows which exist only because boot configures it. Imports no
+                                #   plugin and no config, which is what unknots the cycle; a read
+                                #   before configureSections() throws rather than answering empty
+    details/
+      details-plugin.js         # Case Details section plugin
+    questions/
+      questions-plugin.js       # Questions bank section plugin
+    issues/
+      issues-plugin.js          # Issues capture section plugin
+    summary/
+      summary-plugin.js         # Summary roll-up section plugin
+    remediation/
+      remediation-plugin.js     # Remediation tracking section plugin
+    notes/
+      notes-plugin.js           # Notes section plugin
+    conversation/
+      conversation-plugin.js    # Conversation overlay plugin
+    amend-outcome/
+      amend-outcome-plugin.js   # Amend Outcome section plugin
+    appeals/
+      appeal-request-plugin.js  # Appeal Request section plugin
+      appeal-review-plugin.js   # Appeal Review section plugin
+    second-review/
+      second-review-plugin.js   # Second Review section plugin: stubbed access and view on purpose.
+                                #   It is the worked proof that a Section can be added by the
+                                #   composition root alone — the engine gained no line for it
+
   views/                        # generic store-driven pure renderers
     case-columns.js             # shared Case-table column descriptors (#515): the Case-aware consumer of
                                 #   data-table.js, and the fixed column set for every Case Type (ADR-0040)
@@ -466,6 +597,11 @@ src/
 
   services/                     # non-UI modules: data, state, auth
     abortable-client.js           # binds a mount-lifetime AbortSignal to a client's Case reads; writes untouched (#545)
+    access-roles.js               # THE definition of the internal roles Access can give: which groups
+                                  #   make each one, which are shared with another role, what a grant
+                                  #   adds and a revoke removes, and the role-language copy
+    access-change.js              # THE Access Log write order: check the groups can be changed, log
+                                  #   the change, apply each group, then log how far it got if one failed
     account-name.js
     across-sources.js             # multi-list fan-out: one scoped request per Case source, merged (ADR-0022)
     case-search.js                # the bounded cross-list Case lookup: one over-fetched window per
@@ -478,6 +614,13 @@ src/
     assignment-stamp.js           # the write-path rule pairing assignedAt with assignedReviewer, so
                                   #   no caller can set a Reviewer without stamping when (#633)
     create-sharepoint-client.js
+    reviewer-manager.js           # a Reviewer's current manager for an assignment write, shared by
+                                  #   the allocation claim and Case Support's Reassign
+    responsible-party-manager.js  # the write-path rule pairing responsibleParty with that person's
+                                  #   manager, applied by both clients, so picking a Responsible Party
+                                  #   also records who manages them
+    support-action.js             # THE Support Log write order: log the action, change the Case,
+                                  #   then log not-applied if that change failed
     http-sharepoint-client.js
     journey-cases-fetcher.js
     live-tail-fetcher.js          # the clamped read of the days the Report Feed cannot cover yet
@@ -485,11 +628,24 @@ src/
     mock-sharepoint-client.js
     permissions.js
     report-feed-loader.js         # document-library Report Feed read; ?mock=1 selects the canonical dev fixture
+    save-failure.js               # THE vocabulary of why a Case write did not land: classifies a
+                                  #   failed write (connection, refused value, unknown person,
+                                  #   permission, gone), says which are worth retrying, and words
+                                  #   the message a person reads
     save-queue.js
     section-access.js
     team-cases-fetcher.js
 
   evaluators/                   # pure logic: applicability, failure, and outcome
+    case-lifecycle.js           # pure Case lifecycle predicates, imported downward by services and
+                                #   Sections — plus what a viewer may DO to a Case, which takes the
+                                #   resolved access map as data rather than reaching for it
+    case-transitions.js         # THE PATCH fields each lifecycle transition writes, as pure builders.
+                                #   Its own module because it needs action-centre-flags, which reaches
+                                #   section-access, which reads case-lifecycle — putting these there
+                                #   would close the cycle that module was carved out to break. Includes
+                                #   the Maintainer's Reopen, the one builder that clears the completion
+                                #   stamps instead of writing them
     amended-outcome.js
     answer-remediation.js        # leaf: what remediation an Answer carries — no applicability/failure deps (#499)
     appeal-state.js              # openAppealOf(): THE definition of "the Appeal still awaiting a
@@ -498,6 +654,10 @@ src/
     applicability-evaluator.js
     configured-outcome.js
     failure-evaluator.js
+    capture-values.js            # leaf: what a stored Issue Capture value IS, read off the VALUE —
+                                 #   emptiness and display text, never routed through the field's
+                                 #   declared type, because a Case saved before a type existed holds
+                                 #   the old shape under that key and a reader shows what is there
     issue-capture.js
     kpi-strip-model.js
     overdue-evaluator.js
@@ -518,8 +678,13 @@ src/
   setup/                        # app startup helpers
     app-chrome.js                 # guarded nav mount (a nav that fails to load is fatal, with a message)
     case-type-unavailable-banner.js # boot notice naming Case Types that failed to load (#493)
-    register-routes.js            # routeTable(): THE list of hash routes + the page module behind each
-                                  #   one, statically imported — bar the Question Bank editor's thunk
+    register-routes.js            # the page ENGINE, and it does more than the name says: routeTable()
+                                  #   binds each APP_CONFIG.pagePlugins entry to the boot context (a
+                                  #   guard becomes a no-arg closure that bounces, a loadOverride
+                                  #   resolves the host's substitute loader) and registerRoutes()
+                                  #   registers it, catching per entry; navItemsFor() derives the nav
+                                  #   bar and resolveDefaultLandingPath() where a user lands, ranked
+                                  #   by defaultForOrder with #/ the named fallback. Names no page
     resolve-eligible-case-types.js  # per-slug Case Type containment + the app-wide eligibility rule
     uat-banner.js                 # ADR-0033 non-prod environment badge (UAT, training, …); renders nothing on prod
 
@@ -528,8 +693,16 @@ src/
     cora-styles.css
 
 case-types/                     # one module per Case Type, lazy-loaded via manifest.js
-  manifest.js                   # CASE_TYPES: THE Case Type registry (slug + displayName +
-                                #   lazy importer/bank thunks); CASE_TYPE_IMPORTERS,
+  entries.js                    # CASE_TYPE_ENTRIES: THE declaration of which Case Types this
+                                #   application has (slug + displayName + lazy importer/bank
+                                #   thunks), named by APP_CONFIG.caseTypes. EVERYTHING here is a
+                                #   thunk and that is load-bearing: the synchronous permissions
+                                #   config composes SharePoint group names from displayName without
+                                #   evaluating a Case Type module. Its own module because both the
+                                #   composition root and the manifest read it and neither may reach
+                                #   the other — see the comment in the file
+  manifest.js                   # CASE_TYPES: the LIVE Case Type registry, derived from entries.js
+                                #   plus anything registerCaseType() appends; CASE_TYPE_IMPORTERS,
                                 #   QUESTION_BANK_IMPORTERS and permissions.caseTypes derive from it
   load-bank.js                  # loads a bank .txt artifact as parsed JSON (see Gotchas)
   general-questions.js          # shared General Question catalogue + resolveGeneralQuestions (#489)
@@ -546,6 +719,10 @@ scripts/
                                 #   immutable version named by its own identity. Idempotent and
                                 #   append-only; run it after editing a bank, or a Case completed
                                 #   against it stamps a version no file answers to
+  import_bank_from_excel.py     # builds case-types/banks/{slug}.txt from one Excel sheet over the
+                                #   existing bank (unlisted questions kept as deprecated), then
+                                #   publishes it through publish-bank.js so the version and history
+                                #   advance by the one rule. Needs openpyxl from the root venv
   scaffold_case_type.py         # scaffolds a new Case Type module + bank artifact (ADR-0028)
   deploy_to_sharepoint.py       # the diff sync, plus its pre-flight verify gate, graph-derived
                                 #   leaf-first upload order and post-upload hash verification
@@ -570,7 +747,8 @@ dev/                            # local dev loop; not deployed
   styleguide.html               # rendered component/style reference
   fixtures/                     # mock data used by MockSharePointClient (?mock=1)
     cases.js
-    people.js                   # directory people backing searchPeople
+    people.js                   # directory people backing searchPeople, and the groups they hold
+    access-log.js               # Access Log entries about the fully provisioned fixture person
     personas.js                 # ?asUser= personas (default: reviewer)
     roadmap.js
 

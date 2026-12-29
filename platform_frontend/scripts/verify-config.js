@@ -22,7 +22,8 @@ import {
   showWhenReferences,
 } from '../src/evaluators/applicability-evaluator.js';
 import { validateCaptureGroups } from '../src/evaluators/issue-capture.js';
-import { sectionIds } from '../src/lib/section-registry.js';
+import { captureFieldTypeNames } from '../src/capture-fields/registry.js';
+import { APP_CONFIG } from '../src/app-config.js';
 import { ROLES } from '../src/services/section-access.js';
 import { isVoidReasonKey, VOID_REASONS } from '../src/lib/void-reasons.js';
 import { ACTION_CENTRE_REASONS } from '../src/services/action-centre-model.js';
@@ -189,6 +190,14 @@ export async function checkCaseTypes(options = {}) {
         'must export a `computeOutcome` function — the Outcome is code, not a descriptor'
       );
     }
+    if (
+      config?.selectQuestions !== undefined &&
+      typeof config.selectQuestions !== 'function'
+    ) {
+      fail(
+        'declares a `selectQuestions` that is not a function — choosing questions by Case attributes is code, not a descriptor'
+      );
+    }
     if (!isNonEmptyString(config?.listName)) {
       fail(
         'declares no `listName`; every Case Type must name the SharePoint list its Cases live on'
@@ -226,8 +235,13 @@ function caseTypeFile(entry) {
   return resolved ?? MANIFEST;
 }
 
-/** The Issue Capture Field types the capture engine renders. */
-const CAPTURE_FIELD_TYPES = ['text', 'textarea', 'select', 'radio', 'person'];
+/**
+ * The Issue Capture Field types the capture engine renders.
+ *
+ * Read off the registry rather than restated, so a type that is registered is a
+ * type a Case Type may declare, with nothing to keep in step.
+ */
+const CAPTURE_FIELD_TYPES = captureFieldTypeNames();
 
 /** The types whose value is chosen from a declared list. */
 const CHOICE_CAPTURE_TYPES = ['select', 'radio'];
@@ -658,13 +672,53 @@ function ignoredSiblingKeys(cond) {
 }
 
 /**
+ * A Case Type trying to say which Case Row fields a Section may write.
+ *
+ * There is no such descriptor key, and the point of this check is that there
+ * never is one again. The Admin Details Section took its editable fields from
+ * Case Type configuration, so a typo PATCHed a column that did not exist and
+ * `['status']` would have written the Case status straight to the row past
+ * `CaseMachine`. What a Section writes is a fact about the Section and is
+ * declared on its plugin; which Case Types have that Section is what a
+ * descriptor is for.
+ *
+ * Named shapes rather than a general rule, because an unknown key is already
+ * rejected elsewhere — this exists to make the failure say *why*.
+ *
+ * @param {string} slug
+ * @param {Record<string, any>} sections
+ * @param {(message: string) => Failure} fail
+ * @returns {Failure[]}
+ */
+function sectionWriteDeclarations(slug, sections, fail) {
+  const WRITE_KEYS = ['editableFields', 'writes', 'writableFields', 'fields'];
+  /** @type {Failure[]} */
+  const failures = [];
+  for (const [section, sectionConfig] of Object.entries(sections ?? {})) {
+    if (!sectionConfig || typeof sectionConfig !== 'object') continue;
+    for (const key of WRITE_KEYS) {
+      if (!Object.hasOwn(sectionConfig, key)) continue;
+      failures.push(
+        fail(
+          `Case Type "${slug}": \`sections.${section}.${key}\` declares what a Section may persist, which is the Section's own fact and belongs on its plugin — a Case Type may enable a Section, not widen what it writes`
+        )
+      );
+    }
+  }
+  return failures;
+}
+
+/**
  * @param {string} slug
  * @param {string} file
  * @param {any} config
  * @returns {Failure[]}
  */
 function checkSections(slug, file, config) {
-  const known = new Set(sectionIds());
+  // Read off the composition root rather than the Section engine: the engine
+  // is empty until boot configures it, and the question here is a question
+  // about what this application composes, not about a running one.
+  const known = new Set(APP_CONFIG.sectionPlugins.map((plugin) => plugin.id));
   const knownRoles = new Set(ROLES);
   /** @param {string} message @returns {Failure} */
   const fail = (message) => ({
@@ -674,12 +728,14 @@ function checkSections(slug, file, config) {
   });
   const sections = config?.sections;
   if (sections === undefined) return [];
+  const writeDeclarations = sectionWriteDeclarations(slug, sections, fail);
   if (
     sections === null ||
     typeof sections !== 'object' ||
     Array.isArray(sections)
   ) {
     return [
+      ...writeDeclarations,
       fail(
         `Case Type "${slug}": explicit \`sections\` must be an object containing a \`summary\` Section`
       ),
@@ -687,53 +743,56 @@ function checkSections(slug, file, config) {
   }
   if (!Object.hasOwn(sections, 'summary')) {
     return [
+      ...writeDeclarations,
       fail(
         `Case Type "${slug}": explicit \`sections\` must include the \`summary\` Section`
       ),
     ];
   }
-  return Object.entries(/** @type {Record<string, any>} */ (sections)).flatMap(
-    ([key, value]) => {
-      if (!known.has(/** @type {any} */ (key))) {
-        return [
-          fail(
-            `Case Type "${slug}": unknown \`sections\` key "${key}" — no such Case Review Section`
-          ),
-        ];
-      }
-      // The role vocabulary is closed and code-owned, so a typo in a Summary role
-      // list would otherwise be silent: the block would simply be composed for
-      // nobody holding that name, which is exactly what an unnamed role looks like.
-      const showIn = value?.showInSummary;
-      const failures = Array.isArray(showIn)
-        ? showIn
-            .filter((r) => !knownRoles.has(r))
-            .map((r) =>
-              fail(
-                `Case Type "${slug}": unknown role "${r}" in \`sections.${key}.showInSummary\``
+  return writeDeclarations.concat(
+    Object.entries(/** @type {Record<string, any>} */ (sections)).flatMap(
+      ([key, value]) => {
+        if (!known.has(/** @type {any} */ (key))) {
+          return [
+            fail(
+              `Case Type "${slug}": unknown \`sections\` key "${key}" — no such Case Review Section`
+            ),
+          ];
+        }
+        // The role vocabulary is closed and code-owned, so a typo in a Summary role
+        // list would otherwise be silent: the block would simply be composed for
+        // nobody holding that name, which is exactly what an unnamed role looks like.
+        const showIn = value?.showInSummary;
+        const failures = Array.isArray(showIn)
+          ? showIn
+              .filter((r) => !knownRoles.has(r))
+              .map((r) =>
+                fail(
+                  `Case Type "${slug}": unknown role "${r}" in \`sections.${key}.showInSummary\``
+                )
               )
+          : [];
+        const initiatedBy = value?.initiatedBy;
+        if (initiatedBy !== undefined && key !== 'conversation') {
+          failures.push(
+            fail(
+              `Case Type "${slug}": \`initiatedBy\` is only valid on the Conversation Section, not \`sections.${key}\``
             )
-        : [];
-      const initiatedBy = value?.initiatedBy;
-      if (initiatedBy !== undefined && key !== 'conversation') {
-        failures.push(
-          fail(
-            `Case Type "${slug}": \`initiatedBy\` is only valid on the Conversation Section, not \`sections.${key}\``
-          )
-        );
-      } else if (
-        key === 'conversation' &&
-        initiatedBy !== undefined &&
-        !['reviewer', 'responsibleParty'].includes(initiatedBy)
-      ) {
-        failures.push(
-          fail(
-            `Case Type "${slug}": \`sections.conversation.initiatedBy\` must be "reviewer" or "responsibleParty"`
-          )
-        );
+          );
+        } else if (
+          key === 'conversation' &&
+          initiatedBy !== undefined &&
+          !['reviewer', 'responsibleParty'].includes(initiatedBy)
+        ) {
+          failures.push(
+            fail(
+              `Case Type "${slug}": \`sections.conversation.initiatedBy\` must be "reviewer" or "responsibleParty"`
+            )
+          );
+        }
+        return failures;
       }
-      return failures;
-    }
+    )
   );
 }
 

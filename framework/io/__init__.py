@@ -23,6 +23,7 @@ from framework.io.readers import (
     DatasetReader,
     ExcelReader,
     GlobCsvReader,
+    MissingSourceFileError,
     Reader,
     SqliteReader,
     StrictCsvParseError,
@@ -43,6 +44,7 @@ from framework.io.writers import (
     CsvWriter,
     ExcelWriter,
     JsonWriter,
+    MissingColumnError,
     MissingTableError,
     QuarantineWriter,
     SqliteAppendOnlyWriter,
@@ -50,6 +52,7 @@ from framework.io.writers import (
     SqliteInsertOrIgnoreWriter,
     SqliteTruncateReloadWriter,
     SqliteUpsertWriter,
+    SqliteWriteError,
     StdoutWriter,
     Writer,
 )
@@ -60,6 +63,7 @@ __all__ = [
     "CsvReader",
     "StrictCsvReader",
     "StrictCsvParseError",
+    "MissingSourceFileError",
     "GlobCsvReader",
     "ExcelReader",
     "SqliteReader",
@@ -85,4 +89,6 @@ __all__ = [
     "SqliteAppendOnlyWriter",
     "AppendOnlyConflictError",
     "MissingTableError",
+    "MissingColumnError",
+    "SqliteWriteError",
 ]

@@ -2,6 +2,7 @@
 import { h } from '../lib/html.js';
 import { LoadingState } from '../lib/empty-state.js';
 import { StatusBanner } from '../components/base/cora-status-banner.js';
+import { describeSaveFailure, failureOf } from '../services/save-failure.js';
 import { ignoreAbortError } from '../lib/abort.js';
 import { withAbortSignal } from '../services/abortable-client.js';
 import { patchRoute, patchSnapshot } from '../core/route-state.js';
@@ -12,14 +13,18 @@ import {
   evaluate,
 } from '../evaluators/applicability-evaluator.js';
 import { anyRemediationRequired } from '../evaluators/remediation-status.js';
-import { tabEntries } from '../lib/section-registry.js';
+import {
+  getSectionPlugins,
+  getSectionPlugin,
+  sectionConfigFor,
+  registerSectionPlugin,
+} from '../sections/registry.js';
 import {
   createCaseReviewSaveEffect,
   observeSaveStatus,
 } from './cora-case-review/case-actions.js';
 import { createQuestionPanelView } from './cora-case-review/question-panel-view.js';
 import {
-  conversationView,
   postConversationMessage,
   refreshConversation,
 } from './cora-case-review/conversation-view.js';
@@ -29,7 +34,6 @@ import {
   answerEdited,
   issueCaptured,
 } from './cora-case-review/answer-actions.js';
-import { SECTION_PANELS } from './cora-case-review/section-panels.js';
 import {
   completeCase,
   completionPatch,
@@ -37,9 +41,19 @@ import {
 import { voidPatch } from './cora-case-review/void-actions.js';
 import { evaluateAccess } from '../services/section-access.js';
 import { voidReasonText } from '../lib/void-reasons.js';
+import { setPageTitle } from '../lib/page-title.js';
+import { caseTypeLabelFor } from '../evaluators/stats-case-type-model.js';
 
 /** @typedef {import('../services/save-queue.js').SaveStatus} SaveStatus */
+/** @typedef {import('../services/save-queue.js').SaveFailureNotice} SaveFailureNotice */
 /** @typedef {import('../lib/people-search.js').PeopleSearchState} PeopleSearchState */
+
+/**
+ * Worded once when the notice first arrives: the display name it mentions is
+ * the one just picked, which the page stops showing once it reverts the pick.
+ *
+ * @typedef {{ notice: SaveFailureNotice, message: string }} WordedSaveFailure
+ */
 
 /**
  * @typedef {Object} CaseReviewSnapshot
@@ -59,9 +73,9 @@ import { voidReasonText } from '../lib/void-reasons.js';
  *   Set when the as-reviewed Question Bank was stamped on the row but its
  *   versioned export could not be fetched, so the *live* catalogue is what the
  *   page is showing. Rendered as a page-level banner — see `versionWarningView`.
- * @property {Record<import('../services/section-access.js').Section, import('../services/section-access.js').Mode>} access
- * @property {import('../sharepoint-client.js').ResolvedSectionLabels} sectionLabels
- * @property {import('../lib/case-machine.js').CaseMachine | null} machine
+ * @property {Record<string, import('../services/section-access.js').Mode>} access
+ * @property {import('../sharepoint-client.js').ResolvedSectionLabels & Record<string, { tab: string, heading: string }>} sectionLabels
+ * @property {import('../evaluators/case-lifecycle.js').CaseLifecycleView | null} machine
  * @property {import('../sharepoint-client.js').CaseListOptions} caseListOptions
  */
 
@@ -74,6 +88,15 @@ import { voidReasonText } from '../lib/void-reasons.js';
  * @typedef {Object} CaseReviewRouteState
  * @property {string} activeTab
  * @property {SaveStatus} saveStatus
+ * @property {WordedSaveFailure[]} saveFailures
+ *   Kept as the notices, not just their wording: a notice seen again must not
+ *   be acted on twice.
+ * @property {boolean} saveLongOutage about a minute without a connection
+ * @property {{ message: string, offerReload: boolean } | null} actionFailure
+ *   For Conversation post, Complete Case and Void, which bypass the queue.
+ * @property {{ account: string, displayName?: string } | null} responsiblePartyBeforePick
+ *   The picker's person before the first unsaved pick, put back if SharePoint
+ *   cannot find the picked one. Null while the row matches what is saved.
  * @property {boolean} conversationHidden
  * @property {boolean} completionPending
  * @property {boolean} voidPanelOpen
@@ -90,6 +113,17 @@ import { voidReasonText } from '../lib/void-reasons.js';
  * @property {PeopleSearchState} responsiblePartySearch
  *   One search, not one per Question: the Responsible Party is a Case-level
  *   field, so there is only ever one of these boxes open.
+ * @property {Record<string, any>} sections
+ *   Per-Section view state, keyed by Section id. A Section that holds state of
+ *   its own owns one entry here and is handed only that entry, so two Sections
+ *   cannot collide and neither can read the other — the page has no business
+ *   knowing what is inside one, and a Section has no business knowing another
+ *   exists.
+ *
+ *   Empty until a Section writes to it. It lives on the route slice rather than
+ *   in a closure because the store is what survives a re-render; a callback
+ *   that held state instead would lose it the moment the view was rebuilt,
+ *   which is how an Admin Details edit was dropped.
  * @property {CaseReviewSnapshot | null} snapshot
  */
 
@@ -110,6 +144,10 @@ export function createInitialCaseReviewState(chrome) {
       caseReview: {
         activeTab: '',
         saveStatus: 'saved',
+        saveFailures: [],
+        saveLongOutage: false,
+        actionFailure: null,
+        responsiblePartyBeforePick: null,
         conversationHidden: true,
         completionPending: false,
         voidPanelOpen: false,
@@ -119,6 +157,7 @@ export function createInitialCaseReviewState(chrome) {
         captureCollapsed: {},
         captureSearch: {},
         responsiblePartySearch: { query: '', people: [], status: 'idle' },
+        sections: {},
         snapshot: null,
       },
     },
@@ -128,7 +167,15 @@ export function createInitialCaseReviewState(chrome) {
 /** @param {CaseReviewSnapshot | null} snapshot */
 function visibleCaseTabs(snapshot) {
   if (!snapshot) return [];
-  return tabEntries().filter((entry) => snapshot.access[entry.id] !== 'hidden');
+  const plugins = getSectionPlugins();
+  return plugins
+    .filter(
+      (plugin) =>
+        plugin.tab &&
+        snapshot.access[plugin.id] &&
+        snapshot.access[plugin.id] !== 'hidden'
+    )
+    .sort((a, b) => a.tabOrder - b.tabOrder);
 }
 
 /**
@@ -184,6 +231,27 @@ function withCaptureSearch(captureSearch, target, entry) {
 }
 
 /**
+ * The tab title a loaded Case earns: its Case Reference, then its Case Type,
+ * since a Reference is only unique within its Case Type. This is the text Edge
+ * pastes for a copied link to the Case.
+ *
+ * `null` — leave the route's plain "Case" title alone — unless the viewer can
+ * actually see the Case. A denied viewer, or one whose load failed, learns
+ * nothing about the row from the tab. A row with no Title falls back to its
+ * `id`, as the Case tables do; that is a display fallback, not a Reference.
+ *
+ * @param {{ loaded?: boolean, accessDenied?: boolean, error?: string | null, caseRow?: import('../sharepoint-client.js').CaseRow | null } | null | undefined} snapshot
+ * @returns {string[] | null}
+ */
+export function caseReviewTitleParts(snapshot) {
+  if (!snapshot?.loaded || snapshot.accessDenied || snapshot.error) return null;
+  const caseRow = snapshot.caseRow;
+  if (!caseRow) return null;
+  const reference = caseRow.title?.trim() || `Case ${caseRow.id}`;
+  return [reference, caseTypeLabelFor(caseRow.caseType)];
+}
+
+/**
  * @param {CaseReviewState} state
  * @param {any} action
  * @returns {CaseReviewState}
@@ -194,6 +262,7 @@ export function caseReviewReducer(state, action) {
     const tabs = visibleCaseTabs(action.snapshot);
     return patchRoute(state, 'caseReview', {
       snapshot: action.snapshot,
+      responsiblePartyBeforePick: null,
       activeTab: tabs[0]?.id ?? '',
       // The Conversation panel starts collapsed on every load — unless it is
       // the whole page. A Responsible Party on a pre-reportable Case sees no
@@ -213,6 +282,7 @@ export function caseReviewReducer(state, action) {
       : (tabs[0]?.id ?? '');
     return patchRoute(state, 'caseReview', {
       snapshot: action.snapshot,
+      responsiblePartyBeforePick: null,
       activeTab,
     });
   }
@@ -361,7 +431,7 @@ export function caseReviewReducer(state, action) {
     if (route.snapshot.caseRow.responsibleParty === action.loginName) {
       return state;
     }
-    return patchSnapshot(state, {
+    return patchSnapshot(withPickRemembered(state), {
       caseRow: {
         ...route.snapshot.caseRow,
         responsibleParty: action.loginName,
@@ -383,7 +453,7 @@ export function caseReviewReducer(state, action) {
     }
     const { responsiblePartyDisplayName: _dropDisplayName, ...caseRow } =
       route.snapshot.caseRow;
-    return patchSnapshot(state, {
+    return patchSnapshot(withPickRemembered(state), {
       caseRow: { ...caseRow, responsibleParty: '' },
     });
   }
@@ -415,21 +485,6 @@ export function caseReviewReducer(state, action) {
     return patchSnapshot(state, {
       caseRow,
       access: { ...route.snapshot.access, conversation },
-    });
-  }
-  if (action.type === 'case/field-edited' && route.snapshot?.caseRow) {
-    // This branch writes a computed key, so it is the one place a caller could
-    // put any Case Row field into the store. `fieldEdited`'s parameter is typed
-    // to the plain-text fields, but the reducer takes `any`, so a raw
-    // `tools.dispatch` still compiles. Ignore anything else: `status` and
-    // `assignedReviewer` are what `snapshot.machine`'s guards read from their
-    // own load-time copy, so a write here would move the row while every `can*`
-    // answer stayed behind.
-    if (action.field !== 'notes' && action.field !== 'caseJustification') {
-      return state;
-    }
-    return patchSnapshot(state, {
-      caseRow: { ...route.snapshot.caseRow, [action.field]: action.value },
     });
   }
   if (action.type === 'case/on-hold-changed' && route.snapshot?.caseRow) {
@@ -474,11 +529,258 @@ export function caseReviewReducer(state, action) {
     return patchRoute(state, 'caseReview', { voidPending: action.pending });
   }
   if (action.type === 'case/save-status-changed') {
-    // Identity guard: SaveQueue re-reports the status it last reported.
-    if (action.status === route.saveStatus) return state;
-    return patchRoute(state, 'caseReview', { saveStatus: action.status });
+    return reduceSaveStatus(state, action);
   }
-  return state;
+  if (action.type === 'case/action-failed') {
+    return patchRoute(state, 'caseReview', {
+      actionFailure: {
+        message: describeSaveFailure(action.failure, {
+          fields: action.fields,
+        }),
+        offerReload: action.failure.reason === 'not-found',
+      },
+    });
+  }
+  if (action.type === 'case/action-failure-cleared') {
+    // Identity guard: nothing was showing.
+    if (!route.actionFailure) return state;
+    return patchRoute(state, 'caseReview', { actionFailure: null });
+  }
+  if (
+    action.type === 'case/section-write' ||
+    action.type === 'case/section-blob-write'
+  ) {
+    return reduceSectionWrite(state, action);
+  }
+  return reduceSection(state, action);
+}
+
+/**
+ * Only an unfound Responsible Party pick is undone; typed text stays so the
+ * person can fix it.
+ *
+ * @param {CaseReviewState} state
+ * @param {{
+ *   status: SaveStatus,
+ *   failures?: SaveFailureNotice[],
+ *   longOutage?: boolean,
+ * }} action
+ * @returns {CaseReviewState}
+ */
+function reduceSaveStatus(state, action) {
+  const route = state.routes.caseReview;
+  const longOutage = action.longOutage === true;
+  const known = new Map(
+    route.saveFailures.map((entry) => [entry.notice, entry])
+  );
+  const caseRow = route.snapshot?.caseRow ?? null;
+  const reported = (action.failures ?? []).map(
+    (notice) =>
+      known.get(notice) ?? {
+        notice,
+        message: describeSaveFailure(notice.failure, {
+          fields: notice.fields,
+          personName: notice.fields.includes('responsibleParty')
+            ? caseRow?.responsiblePartyDisplayName
+            : undefined,
+        }),
+      }
+  );
+  // Identity guard: SaveQueue re-reports what it last reported, except that
+  // `saved` still has a pick to forget.
+  if (
+    action.status === route.saveStatus &&
+    !(action.status === 'saved' && route.responsiblePartyBeforePick) &&
+    longOutage === route.saveLongOutage &&
+    reported.length === route.saveFailures.length &&
+    reported.every((entry, i) => entry === route.saveFailures[i])
+  ) {
+    return state;
+  }
+  let next = state;
+  let restoredPick = false;
+  for (const { notice } of reported) {
+    if (
+      !known.has(notice) &&
+      caseRow &&
+      caseRow.id === notice.caseId &&
+      notice.failure.reason === 'person-not-found' &&
+      notice.fields.includes('responsibleParty') &&
+      // A later pick made while this one was in flight is not undone: the
+      // notice names the person who failed, and they are no longer the pick.
+      (notice.failure.account === undefined ||
+        notice.failure.account === caseRow.responsibleParty)
+    ) {
+      const { responsiblePartyDisplayName: _unsavedName, ...restored } =
+        caseRow;
+      const before = route.responsiblePartyBeforePick;
+      const displayName = before?.displayName;
+      next = patchSnapshot(next, {
+        caseRow: {
+          ...restored,
+          responsibleParty: before?.account ?? '',
+          ...(displayName ? { responsiblePartyDisplayName: displayName } : {}),
+        },
+      });
+      restoredPick = true;
+    }
+  }
+  return patchRoute(next, 'caseReview', {
+    // Both a full save and a put-back leave the row matching SharePoint.
+    ...(action.status === 'saved' || restoredPick
+      ? { responsiblePartyBeforePick: null }
+      : {}),
+    saveStatus: action.status,
+    saveFailures: reported,
+    saveLongOutage: longOutage,
+  });
+}
+
+/**
+ * An earlier unsaved pick keeps its remembered person: it is still the last
+ * one who was saved.
+ *
+ * @param {CaseReviewState} state
+ * @returns {CaseReviewState}
+ */
+function withPickRemembered(state) {
+  const route = state.routes.caseReview;
+  const caseRow = route.snapshot?.caseRow;
+  if (route.responsiblePartyBeforePick || !caseRow) return state;
+  const displayName = caseRow.responsiblePartyDisplayName;
+  return patchRoute(state, 'caseReview', {
+    responsiblePartyBeforePick: {
+      account: caseRow.responsibleParty ?? '',
+      ...(displayName ? { displayName } : {}),
+    },
+  });
+}
+
+/**
+ * The Case Row columns no Section may write, whatever it declares.
+ *
+ * Two kinds, one reason each. `status`, `assignedReviewer` and
+ * `responsibleParty` are read by `snapshot.machine` and by access resolution
+ * from the copy of the row they were built with at load, so moving them in the
+ * store shows a new value beside `can*` answers and a Role grant that both
+ * still answer from the old one. The rest are `CaseMachine`'s transitions,
+ * persisted by `completeCase` and folded back in through
+ * `case/case-row-patched` — a second writer would race the first.
+ *
+ * A deny list on top of an allow list, because the allow list is a Section's
+ * own declaration and this is the answer to "may a Section ever declare a
+ * field the framework owns?". It is no, and it is enforced rather than trusted.
+ */
+const FRAMEWORK_OWNED_CASE_FIELDS = Object.freeze([
+  'id',
+  'caseType',
+  'etag',
+  'status',
+  'assignedReviewer',
+  'responsibleParty',
+  'outcomeAtCompletion',
+  'amendedOutcome',
+  'completedAt',
+  'reportableAt',
+  'questionBankVersion',
+  'voidedAt',
+  'voidedBy',
+  'voidReason',
+  'voidReasonNote',
+  'onHold',
+  'placedOnHoldAt',
+]);
+
+/**
+ * Whether a Section may persist this Case Row column.
+ *
+ * The one place the rule is stated. The reducer asks it, and so does the
+ * `persist` seam a Section's actions are built with — the reducer because it
+ * takes `any` and a raw `tools.dispatch` compiles whatever a writer's types
+ * claim, the seam so a refused write is never enqueued either.
+ *
+ * @param {any} plugin
+ * @param {'fields' | 'blobs'} kind
+ * @param {string} field
+ * @returns {boolean}
+ */
+function sectionMayWrite(plugin, kind, field) {
+  if (FRAMEWORK_OWNED_CASE_FIELDS.includes(field)) return false;
+  return Boolean(plugin?.writes?.[kind]?.includes(field));
+}
+
+/**
+ * A Section persisting one of the columns it declared.
+ *
+ * A blob merges against the row the store holds **now**, never against one a
+ * render closure captured: two edits between renders both have to survive, and
+ * a closure holding the pre-edit blob is exactly how an Admin Details edit was
+ * dropped.
+ *
+ * A write a Section did not declare leaves state untouched. Silently: this is
+ * the render path, the declaration is the Section author's own, and a throw
+ * here would take the route down for a mistake a test catches.
+ *
+ * @param {CaseReviewState} state
+ * @param {any} action
+ * @returns {CaseReviewState}
+ */
+function reduceSectionWrite(state, action) {
+  const route = state.routes.caseReview;
+  const caseRow = route.snapshot?.caseRow;
+  if (!caseRow) return state;
+  const plugin = getSectionPlugin(action.section);
+
+  if (action.type === 'case/section-write') {
+    if (!sectionMayWrite(plugin, 'fields', action.field)) return state;
+    return patchSnapshot(state, {
+      caseRow: { ...caseRow, [action.field]: action.value },
+    });
+  }
+  if (!sectionMayWrite(plugin, 'blobs', action.blob)) return state;
+  return patchSnapshot(state, {
+    caseRow: {
+      ...caseRow,
+      [action.blob]: {
+        .../** @type {any} */ (caseRow)[action.blob],
+        ...action.patch,
+      },
+    },
+  });
+}
+
+/**
+ * A Section's own state transition, over its own slice and nothing else.
+ *
+ * Last, after every branch above, so a Section can never intercept an action
+ * the page already answers. Keyed off `action.section` rather than offered to
+ * every plugin in turn: the render path is on a keystroke budget, and a fold
+ * over every Section per dispatch would put the cost of adding one on all the
+ * others.
+ *
+ * An action naming a Section that is not registered is a no-op. A Case Type
+ * that does not compose a Section is the ordinary reason for that, and it is
+ * not the reducer's place to have an opinion about it.
+ *
+ * @param {CaseReviewState} state
+ * @param {any} action
+ * @returns {CaseReviewState}
+ */
+function reduceSection(state, action) {
+  if (typeof action?.section !== 'string') return state;
+  const reduce = getSectionPlugin(action.section)?.reduce;
+  if (!reduce) return state;
+
+  const route = state.routes.caseReview;
+  const before = route.sections[action.section];
+  const after = reduce(before, action);
+  // Identity guard, the same one every branch above carries: a Section that
+  // returns the slice it was given has said the action was not its own, and a
+  // new state object would re-render the page for nothing.
+  if (after === before) return state;
+  return patchRoute(state, 'caseReview', {
+    sections: { ...route.sections, [action.section]: after },
+  });
 }
 
 /**
@@ -565,7 +867,12 @@ const RESPONSIBLE_PARTY_SEARCH_KEY = 'responsible-party';
  */
 export function createRouteSlice(params, context) {
   const panelMode = conversationPanelMode();
-  let dispatch = (/** @type {any} */ _action) => {};
+  /**
+   * Returns the state the reducer produced, which the blob write seam reads
+   * the merged value back off — so what is enqueued is what the store holds
+   * rather than something recomputed beside it.
+   */
+  let dispatch = (/** @type {any} */ _action) => /** @type {any} */ (undefined);
   // The adapter's mount lifetime, captured in start().
   let isSliceActive = () => false;
   /**
@@ -731,12 +1038,12 @@ export function createRouteSlice(params, context) {
     });
     /** @type {Record<string, HTMLElement>} */
     const panels = {};
-    for (const entry of tabEntries()) {
-      panels[entry.id] = h('div', {
+    for (const plugin of getSectionPlugins().filter((p) => p.tab)) {
+      panels[plugin.id] = h('div', {
         className: 'cora-tabs-panel',
         role: 'tabpanel',
-        id: `case-panel-${entry.id}`,
-        'aria-labelledby': `case-tab-${entry.id}`,
+        id: `case-panel-${plugin.id}`,
+        'aria-labelledby': `case-tab-${plugin.id}`,
         tabindex: '0',
         hidden: true,
       });
@@ -782,12 +1089,103 @@ export function createRouteSlice(params, context) {
     return shell;
   }
 
+  /**
+   * Every Section's own callbacks, built once for this mount.
+   *
+   * Once, not per render: a callback captured by a memoised child has to stay
+   * valid across renders, the same reason `currentAnswers` is a getter. `tools`
+   * is created once per mount by the route adapter, so `dispatch` is the same
+   * function every render and one build is enough.
+   *
+   * @type {Record<string, Record<string, Function>> | null}
+   */
+  let sectionActions = null;
+
+  /**
+   * @param {(action: any) => unknown} dispatch
+   * @returns {Record<string, Record<string, Function>>}
+   */
+  function sectionActionsFor(dispatch) {
+    if (sectionActions) return sectionActions;
+    sectionActions = {};
+    for (const plugin of getSectionPlugins()) {
+      if (!plugin.createActions) continue;
+      sectionActions[plugin.id] = plugin.createActions({
+        dispatch,
+        sectionId: plugin.id,
+        /**
+         * The Section's way to the SaveQueue for a plain column. Checked
+         * against the same rule the reducer checks, so a field this Section
+         * did not declare moves nothing and enqueues nothing — the reducer
+         * alone would leave the store right and still have persisted it.
+         *
+         * @param {string} field @param {any} value
+         */
+        persist: (field, value) => {
+          if (!sectionMayWrite(plugin, 'fields', field)) return;
+          dispatch({
+            type: 'case/section-write',
+            section: plugin.id,
+            field,
+            value,
+          });
+          context.saveQueue.enqueue(caseId(), field, value);
+        },
+        /**
+         * The same, for a JSON-object column this Section merges keys into.
+         * The merged value is read back off the store rather than recomputed
+         * here, because the store is what two edits between renders both
+         * reached.
+         *
+         * @param {string} blob @param {Record<string, any>} patch
+         */
+        persistBlob: (blob, patch) => {
+          if (!sectionMayWrite(plugin, 'blobs', blob)) return;
+          const next = /** @type {any} */ (
+            dispatch({
+              type: 'case/section-blob-write',
+              section: plugin.id,
+              blob,
+              patch,
+            })
+          );
+          context.saveQueue.enqueue(
+            caseId(),
+            blob,
+            next?.routes?.caseReview?.snapshot?.caseRow?.[blob]
+          );
+        },
+      });
+    }
+    return sectionActions;
+  }
+
   /** @param {CaseReviewState} state @param {any} tools @param {Element} container */
   function renderRoute(state, tools, container) {
     const parts = ensureShell(container);
     const route = state.routes.caseReview;
     const snapshot = route.snapshot;
-    tools.render(parts.status, StatusBanner({ status: route.saveStatus }));
+    tools.render(parts.status, [
+      ...[
+        StatusBanner({
+          status: route.saveStatus,
+          longOutage: route.saveLongOutage,
+          messages: route.saveFailures.map((entry) => entry.message),
+          offerReload: route.saveFailures.some(
+            (entry) => entry.notice.failure.reason === 'not-found'
+          ),
+        }),
+      ].flat(),
+      ...(route.actionFailure
+        ? [
+            StatusBanner({
+              status: 'failed',
+              messages: [route.actionFailure.message],
+              offerReload: route.actionFailure.offerReload,
+            }),
+          ].flat()
+        : []),
+    ]);
 
     if (!snapshot) {
       tools.render(parts.header, LoadingState());
@@ -897,10 +1295,22 @@ export function createRouteSlice(params, context) {
       clearResponsiblePartySearch();
     };
 
+    /**
+     * Post-`await`, so the dispatch takes the mount-lifetime guard.
+     *
+     * @param {import('../services/save-failure.js').SaveFailure} failure
+     * @param {string[]} [fields]
+     */
+    const reportActionFailure = (failure, fields = []) => {
+      if (!tools.isActive()) return;
+      tools.dispatch({ type: 'case/action-failed', failure, fields });
+    };
+
     const onComplete = async () => {
       const patchFields = completionPatch({
         machine: snapshot.machine,
         caseRow,
+        config,
         catalogue: snapshot.catalogue,
         answers: snapshot.answers,
         allAnswered: snapshot.allAnswered,
@@ -910,6 +1320,7 @@ export function createRouteSlice(params, context) {
         bankVersion: snapshot.bankVersion,
       });
       if (!patchFields) return;
+      tools.dispatch({ type: 'case/action-failure-cleared' });
       tools.dispatch({
         type: 'case/completion-pending',
         pending: true,
@@ -921,6 +1332,7 @@ export function createRouteSlice(params, context) {
           saveQueue: context.saveQueue,
           patchFields,
           caseListOptions: snapshot.caseListOptions,
+          onFailure: reportActionFailure,
         });
         // Only the fields travel, never this closure's `snapshot` or `caseRow`:
         // both are as of the last render, two network round-trips ago, so
@@ -949,10 +1361,12 @@ export function createRouteSlice(params, context) {
       const patchFields = voidPatch({
         machine: snapshot.machine,
         config,
+        currentUserId: currentUser.id,
         reasonKey: route.voidReason,
         note: route.voidReasonNote,
       });
       if (!patchFields) return;
+      tools.dispatch({ type: 'case/action-failure-cleared' });
       tools.dispatch({ type: 'case/void-pending', pending: true });
       try {
         const persisted = await completeCase({
@@ -961,6 +1375,7 @@ export function createRouteSlice(params, context) {
           saveQueue: context.saveQueue,
           patchFields,
           caseListOptions: snapshot.caseListOptions,
+          onFailure: reportActionFailure,
         });
         // Only the fields travel, for the same reason completion sends only
         // its own: the snapshot in this closure is two round-trips old.
@@ -984,8 +1399,12 @@ export function createRouteSlice(params, context) {
     // `onAnswer` and `captureEdited` close over this render's snapshot;
     // `currentAnswers` stays a getter so a memoised card's surviving callback
     // still reads the last Answers *written*, not the last ones drawn.
+    //
+    // The Section namespaces go in first so the page's own members win a name
+    // clash: a Section cannot shadow `save` or `appeals` by choosing its id.
     /** @type {import('./cora-case-review/section-panels.js').PanelActions} */
     const panelActions = {
+      ...sectionActionsFor(tools.dispatch),
       questionsView,
       currentAnswers: () => currentAnswers,
       editAnswers: editAnswersForRoute,
@@ -993,8 +1412,8 @@ export function createRouteSlice(params, context) {
       captureEdited,
       requestCaptureSearch,
       selectResponsibleParty,
+      clearResponsibleParty,
       requestResponsiblePartySearch,
-      save,
       appeals,
       onComplete,
       onVoid,
@@ -1050,24 +1469,26 @@ export function createRouteSlice(params, context) {
     );
     tools.render(
       parts.tablist,
-      tabs.map((entry) => {
-        const selected = route.activeTab === entry.id;
+      tabs.map((plugin) => {
+        const selected = route.activeTab === plugin.id;
+        const label =
+          snapshot.sectionLabels[plugin.id]?.tab ?? plugin.defaultLabels.tab;
         return h(
           'button',
           {
-            key: `tab-${entry.id}`,
+            key: `tab-${plugin.id}`,
             className: 'cora-tabs-tab',
             role: 'tab',
-            id: `case-tab-${entry.id}`,
-            'aria-controls': `case-panel-${entry.id}`,
+            id: `case-tab-${plugin.id}`,
+            'aria-controls': `case-panel-${plugin.id}`,
             'aria-selected': String(selected),
             tabindex: selected ? '0' : '-1',
             onclick: () =>
-              tools.dispatch({ type: 'case/tab-selected', id: entry.id }),
+              tools.dispatch({ type: 'case/tab-selected', id: plugin.id }),
             onkeydown: (/** @type {KeyboardEvent} */ event) =>
               selectAdjacentTab(event, tabs, route.activeTab, tools.dispatch),
           },
-          snapshot.sectionLabels[entry.id].tab
+          label
         );
       })
     );
@@ -1084,51 +1505,67 @@ export function createRouteSlice(params, context) {
       dispatch: tools.dispatch,
       actions: panelActions,
     };
-    for (const entry of tabEntries()) {
-      const panel = parts.panels[entry.id];
-      const visible = snapshot.access[entry.id] !== 'hidden';
-      panel.hidden = !visible || route.activeTab !== entry.id;
-      const panelView = SECTION_PANELS[entry.id];
+    for (const plugin of getSectionPlugins().filter((p) => p.tab)) {
+      const panel = parts.panels[plugin.id];
+      if (!panel) continue;
+      const visible =
+        Boolean(snapshot.access[plugin.id]) &&
+        snapshot.access[plugin.id] !== 'hidden';
+      panel.hidden = !visible || route.activeTab !== plugin.id;
       tools.render(
         panel,
-        visible && panelView ? panelView(panelContext) : null
+        visible && typeof plugin.view === 'function'
+          ? plugin.view({
+              ...panelContext,
+              sectionConfig: sectionConfigFor(config, plugin.id),
+              sectionState: route.sections[plugin.id],
+            })
+          : null
       );
     }
 
+    const conversationPlugin = getSectionPlugin('conversation');
     parts.conversation.hidden =
       snapshot.access.conversation === 'hidden' || route.conversationHidden;
     tools.render(
       parts.conversation,
       snapshot.access.conversation === 'hidden'
         ? null
-        : conversationView({
-            messages: caseRow.conversation,
-            access: snapshot.access.conversation,
-            heading: snapshot.sectionLabels.conversation.heading,
-            onClose: () => {
-              tools.dispatch({ type: 'case/conversation-toggled' });
-              /** @type {HTMLElement | null} */ (
-                parts.header.querySelector('.cora-conversation-toggle-btn')
-              )?.focus();
-            },
-            onSend: async (body) => {
-              await postConversationMessage({
-                client: context.client,
-                saveQueue: context.saveQueue,
-                caseId: caseId(),
-                messages: caseRow.conversation,
-                currentUser,
-                roles: snapshot.machine?.roles ?? [],
-                caseListOptions: snapshot.caseListOptions,
-                body,
-                onMessages: (messages) =>
-                  tools.dispatch({
-                    type: 'case/conversation-changed',
-                    messages,
-                  }),
-              });
-            },
-          })
+        : conversationPlugin && typeof conversationPlugin.view === 'function'
+          ? conversationPlugin.view({
+              ...panelContext,
+              sectionState: route.sections[conversationPlugin.id],
+              actions: {
+                ...panelActions,
+                onClose: () => {
+                  /** @type {HTMLElement | null} */ (
+                    parts.header.querySelector('.cora-conversation-toggle-btn')
+                  )?.focus();
+                },
+                postConversationMessage: async (body) => {
+                  tools.dispatch({ type: 'case/action-failure-cleared' });
+                  const { result } = await postConversationMessage({
+                    client: context.client,
+                    saveQueue: context.saveQueue,
+                    caseId: caseId(),
+                    messages: caseRow.conversation,
+                    currentUser,
+                    roles: snapshot.machine?.roles ?? [],
+                    caseListOptions: snapshot.caseListOptions,
+                    body,
+                    onMessages: (messages) =>
+                      tools.dispatch({
+                        type: 'case/conversation-changed',
+                        messages,
+                      }),
+                  });
+                  if (!result.ok) {
+                    reportActionFailure(failureOf(result), ['conversation']);
+                  }
+                },
+              },
+            })
+          : null
     );
   }
 
@@ -1161,7 +1598,8 @@ export function createRouteSlice(params, context) {
       const loader = caseLoader;
       const disposeSaveStatus = observeSaveStatus(
         context.saveQueue,
-        tools.dispatch
+        tools.dispatch,
+        caseId
       );
       if (typeof document !== 'undefined') {
         tools.listen(
@@ -1195,10 +1633,10 @@ export function createRouteSlice(params, context) {
         .load()
         .then(() => {
           if (!tools.isActive()) return;
-          tools.dispatch({
-            type: 'case/load-finished',
-            snapshot: loader.toStoreSnapshot(),
-          });
+          const snapshot = loader.toStoreSnapshot();
+          tools.dispatch({ type: 'case/load-finished', snapshot });
+          const titleParts = caseReviewTitleParts(snapshot);
+          if (titleParts) setPageTitle(...titleParts);
         })
         .catch(ignoreAbortError);
       return () => {

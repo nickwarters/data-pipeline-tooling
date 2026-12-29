@@ -10,11 +10,14 @@ import {
 
 installDom();
 
-const { SECTION_PANELS } =
-  await import('../src/pages/cora-case-review/section-panels.js');
+const { getSectionPlugin } = await import('../src/sections/registry.js');
 const { default: complaintsConfig } =
   await import('../case-types/complaints.js');
 const { resolveSectionLabels } = await import('../src/lib/section-labels.js');
+const { configureAppSections } =
+  await import('./helpers/configure-sections.js');
+
+configureAppSections();
 
 const PERSON = { loginName: 'corp\\jsmith', displayName: 'Jane Smith' };
 
@@ -39,7 +42,9 @@ const CATALOGUE = [
 function issuesPanel(options = {}) {
   /** @type {any[]} */
   const calls = [];
-  const nodes = /** @type {any} */ (SECTION_PANELS.issues)({
+  const plugin = getSectionPlugin('issues');
+  if (!plugin) throw new Error('Missing issues plugin');
+  const nodes = /** @type {any} */ (plugin.view)({
     snapshot: {
       catalogue: CATALOGUE,
       answers: { q1: { value: 'No', capture: options.capture ?? {} } },

@@ -10,7 +10,9 @@ import { isolateBrowserGlobals } from './helpers/browser-globals.js';
 import { makeLoader } from './helpers/case-loader.js';
 import { caps } from './helpers/section-access.js';
 import { makeCaseRow } from './helpers/fixtures.js';
+import { configureAppSections } from './helpers/configure-sections.js';
 
+configureAppSections();
 isolateBrowserGlobals();
 
 let fixtureSequence = 0;
@@ -458,6 +460,82 @@ test('CaseLoader.load(): In-progress Case loads live catalogue; versionWarning s
   );
 });
 
+test('CaseLoader.load(): a reopened In-progress Case stays on the Question Bank it was reviewed against', async () => {
+  const loader = makeLoader({
+    row: {
+      status: 'In-progress',
+      questionBankVersion: 'sha256:abc123',
+      answers: { 'q-welcome': { value: 'Yes' } },
+    },
+    client: {
+      getBankVersion: async () => 'sha256:live',
+      getVersionedExport: async () => ({
+        slug: 'example-review',
+        questions: versionedCatalogue,
+      }),
+    },
+  });
+
+  await loader.load();
+
+  assert.deepEqual(
+    loader.catalogue.map((q) => q.id),
+    ['q-old'],
+    'a Question added to the live bank cannot block re-completion'
+  );
+  assert.equal(loader.toStoreSnapshot().versionWarning, null);
+  assert.equal(
+    loader.toStoreSnapshot().bankVersion,
+    'sha256:abc123',
+    'completing again stamps the pinned version, not the live one'
+  );
+});
+
+test('CaseLoader.load(): a reopened Case whose version was never published reads the live bank with the warning', async () => {
+  const loader = makeLoader({
+    row: {
+      status: 'In-progress',
+      questionBankVersion: 'sha256:abc123',
+      answers: { 'q-welcome': { value: 'Yes' } },
+    },
+    client: { getBankVersion: async () => 'sha256:live' },
+  });
+
+  const originalError = console.error;
+  console.error = () => {};
+  try {
+    await loader.load();
+  } finally {
+    console.error = originalError;
+  }
+
+  assert.ok(new Set(loader.catalogue.map((q) => q.id)).has('q-welcome'));
+  assert.ok(loader.toStoreSnapshot().versionWarning);
+  assert.equal(
+    loader.toStoreSnapshot().bankVersion,
+    'sha256:live',
+    'the live catalogue is what the Case completes against'
+  );
+});
+
+test('CaseLoader.load(): a To-allocate Case is never pinned, whatever version it carries', async () => {
+  /** @type {unknown[]} */
+  const asked = [];
+  const loader = makeLoader({
+    row: { status: 'To-allocate', questionBankVersion: 'sha256:abc123' },
+    client: {
+      getVersionedExport: async (/** @type {string} */ slug) => {
+        asked.push(slug);
+        return null;
+      },
+    },
+  });
+
+  await loader.load();
+
+  assert.deepEqual(asked, []);
+});
+
 test('CaseLoader.load(): Completed Case without questionBankVersion falls back to live (backward compat)', async () => {
   const loader = makeLoader({
     row: {
@@ -591,7 +669,8 @@ test('CaseLoader.load(): a Summary role list narrows the blocks, and access stil
    */
   const loadAs = async (userId, capabilities) => {
     const loader = makeLoader({
-      row: { caseType: slug },
+      // Reportable, so the Responsible Party has a Summary to be composed.
+      row: { caseType: slug, status: 'Actions In Progress' },
       currentUserId: userId,
       capabilities,
     });
@@ -605,10 +684,13 @@ test('CaseLoader.load(): a Summary role list narrows the blocks, and access stil
   assert.deepEqual(controls.summarySections, ['details', 'issues']);
 
   // The Responsible Party is named on the Questions list, but the matrix
-  // hides Questions from them — the list narrows and never widens.
+  // hides Questions from them — the list narrows and never widens. Case
+  // Details is the one block they get without its tab: it is folded into the
+  // Summary they read.
   const responsibleParty = await loadAs('u2', caps());
   assert.equal(responsibleParty.accessDenied, false);
-  assert.deepEqual(responsibleParty.summarySections, []);
+  assert.equal(responsibleParty.access.details, 'hidden');
+  assert.deepEqual(responsibleParty.summarySections, ['details']);
 });
 
 test('CaseLoader.load(): a pre-rename versioned export maps its category to questionGroup', async () => {
@@ -775,4 +857,252 @@ test('CaseLoader.load() refreshes person capture display names in one directory 
     'a non-person capture value is left alone whatever it looks like'
   );
   assert.equal(patches.length, 0, 'a display-name refresh is never persisted');
+});
+
+test('CaseLoader.load() hands the directory the domain stored beside a person', async () => {
+  /** @type {any[]} */
+  const resolveCalls = [];
+  const loader = makeLoader({
+    row: {
+      caseType: 'person-capture-review',
+      answers: {
+        'q-needs': {
+          value: 'No',
+          capture: {
+            attributedTo: {
+              loginName: '2002',
+              displayName: 'Bob',
+              domain: 'OTHERDOM',
+            },
+            raisedBy: { loginName: 'jsmith', displayName: 'Jane Smith' },
+          },
+        },
+      },
+    },
+    client: {
+      resolveUsers: async (/** @type {any[]} */ ...args) => {
+        resolveCalls.push(args);
+        return { 2002: 'Bob Brown' };
+      },
+    },
+    caseType: 'person-capture-review',
+  });
+
+  await loader.load();
+
+  assert.deepEqual(resolveCalls, [
+    [['2002', 'jsmith'], { domains: { 2002: 'OTHERDOM' } }],
+  ]);
+  assert.deepEqual(loader.answers['q-needs'].capture?.attributedTo, {
+    loginName: '2002',
+    displayName: 'Bob Brown',
+    domain: 'OTHERDOM',
+  });
+});
+
+// --- selecting Question Definitions by the Case's own attributes ---
+
+const selectableBank = [
+  { id: 'q-common', text: 'Asked of every Case', responseType: 'yes-no-na' },
+  {
+    id: 'q-mortgage',
+    text: 'Only for mortgages',
+    responseType: 'yes-no-na',
+    questionGroup: 'Mortgage checks',
+  },
+  {
+    id: 'q-mortgage-follow-up',
+    text: 'Only when the mortgage question failed',
+    responseType: 'yes-no-na',
+    showWhen: { 'q-mortgage': { equals: 'No' } },
+  },
+  {
+    id: 'q-deprecated',
+    text: 'Retired',
+    responseType: 'yes-no-na',
+    deprecated: true,
+  },
+].map((q) => ({ deprecated: false, ...q }));
+
+/**
+ * Registers a Case Type whose bank is `selectableBank` and which keeps the
+ * mortgage questions only for a Case whose `product` detail is `Mortgage`.
+ * Every call the loader makes to the selection is recorded, so a test can see
+ * what it was handed.
+ *
+ * @param {import('node:test').TestContext} t
+ * @param {Record<string, unknown>} [overrides]
+ */
+function registerSelectingCaseType(t, overrides = {}) {
+  /** @type {Array<{ questions: any[], details: any }>} */
+  const calls = [];
+  const slug = registerFixtureCaseType(t, 'select-questions', async () => ({
+    default: /** @type {any} */ ({
+      displayName: 'Select Questions Fixture',
+      listName: 'Cases-SelectQuestionsFixture',
+      questions: selectableBank,
+      computeOutcome: () => ({ outcome: 'pass' }),
+      outcomeOptions: [{ id: 'pass', wording: 'Pass', severity: 0 }],
+      defaultOutcomeId: 'pass',
+      /**
+       * @param {any[]} questions
+       * @param {Record<string, string>} details
+       */
+      selectQuestions(questions, details) {
+        calls.push({ questions, details });
+        return details.product === 'Mortgage'
+          ? questions
+          : questions.filter((q) => q.questionGroup !== 'Mortgage checks');
+      },
+      ...overrides,
+    }),
+  }));
+  return { slug, calls };
+}
+
+test('CaseLoader.load(): a Case Type narrows its questions by the Case details', async (t) => {
+  const { slug } = registerSelectingCaseType(t);
+
+  const loader = makeLoader({
+    row: { caseType: slug, details: { product: 'Savings' } },
+  });
+  await loader.load();
+
+  assert.deepEqual(
+    loader.catalogue.map((q) => q.id),
+    ['q-common', 'q-mortgage-follow-up']
+  );
+});
+
+test('CaseLoader.load(): a Case whose details select everything sees the whole bank', async (t) => {
+  const { slug, calls } = registerSelectingCaseType(t);
+
+  const loader = makeLoader({
+    row: { caseType: slug, details: { product: 'Mortgage', other: 'x' } },
+  });
+  await loader.load();
+
+  assert.deepEqual(
+    loader.catalogue.map((q) => q.id),
+    ['q-common', 'q-mortgage', 'q-mortgage-follow-up']
+  );
+  assert.deepEqual(calls[0].details, { product: 'Mortgage', other: 'x' });
+  assert.ok(
+    calls[0].questions.every((/** @type {any} */ q) => !q.deprecated),
+    'the selection is offered the bank a Reviewer could see, never a retired question'
+  );
+});
+
+test('CaseLoader.load(): a Case with no details is offered an empty details map', async (t) => {
+  const { slug, calls } = registerSelectingCaseType(t);
+
+  const loader = makeLoader({ row: { caseType: slug, details: undefined } });
+  await loader.load();
+
+  assert.deepEqual(calls[0].details, {});
+  assert.ok(!loader.catalogue.some((q) => q.id === 'q-mortgage'));
+});
+
+test('CaseLoader.load(): a selection can only narrow the bank, never add to or reorder it', async (t) => {
+  const { slug } = registerSelectingCaseType(t, {
+    /** @param {any[]} questions */
+    selectQuestions: (questions) => [
+      { id: 'q-invented', text: 'Not in the bank', responseType: 'yes-no-na' },
+      ...[...questions].reverse(),
+    ],
+  });
+
+  const loader = makeLoader({ row: { caseType: slug } });
+  await loader.load();
+
+  assert.deepEqual(
+    loader.catalogue.map((q) => q.id),
+    ['q-common', 'q-mortgage', 'q-mortgage-follow-up']
+  );
+});
+
+test('CaseLoader.load(): Answers to questions the selection removed are dropped', async (t) => {
+  const { slug } = registerSelectingCaseType(t);
+
+  const loader = makeLoader({
+    row: {
+      caseType: slug,
+      details: { product: 'Savings' },
+      answers: {
+        'q-common': { value: 'Yes' },
+        'q-mortgage': { value: 'No' },
+        'q-mortgage-follow-up': { value: 'No' },
+        'q-deprecated': { value: 'Yes' },
+        'general:reviewChannel': { value: 'Phone' },
+      },
+    },
+  });
+  await loader.load();
+
+  const snapshot = loader.toStoreSnapshot();
+  assert.deepEqual(Object.keys(snapshot.answers).sort(), [
+    'general:reviewChannel',
+    'q-common',
+    'q-deprecated',
+    'q-mortgage-follow-up',
+  ]);
+  // The follow-up survives the selection but hangs off a question that did
+  // not: with that Answer gone it is no longer applicable, so it neither
+  // shows nor holds completion open.
+  assert.deepEqual(
+    snapshot.applicableQuestions.map((q) => q.id),
+    ['q-common']
+  );
+  assert.equal(snapshot.allAnswered, true);
+});
+
+test('CaseLoader.load(): a reportable Case narrows its as-reviewed catalogue the same way', async (t) => {
+  const { slug } = registerSelectingCaseType(t);
+
+  const loader = makeLoader({
+    row: {
+      caseType: slug,
+      status: 'Completed',
+      completedAt: '2026-01-01T00:00:00Z',
+      questionBankVersion: 'v1',
+      details: { product: 'Savings' },
+      answers: { 'q-common': { value: 'Yes' } },
+    },
+    client: {
+      getVersionedExport: async () => ({
+        slug,
+        questions: selectableBank.map((q) => ({
+          category: null,
+          options: null,
+          showWhen: null,
+          ...q,
+        })),
+      }),
+    },
+  });
+  await loader.load();
+
+  assert.deepEqual(
+    loader.catalogue.map((q) => q.id),
+    ['q-common', 'q-mortgage-follow-up']
+  );
+});
+
+test('CaseLoader.load(): a Case Type without a selection loads its whole bank', async (t) => {
+  const { slug } = registerSelectingCaseType(t, { selectQuestions: undefined });
+
+  const loader = makeLoader({
+    row: {
+      caseType: slug,
+      details: { product: 'Savings' },
+      answers: { 'q-mortgage': { value: 'No' } },
+    },
+  });
+  await loader.load();
+
+  assert.deepEqual(
+    loader.catalogue.map((q) => q.id),
+    ['q-common', 'q-mortgage', 'q-mortgage-follow-up']
+  );
+  assert.deepEqual(Object.keys(loader.answers), ['q-mortgage']);
 });

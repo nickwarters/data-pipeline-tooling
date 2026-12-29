@@ -19,6 +19,7 @@ from framework.io.writers import SqliteTruncateReloadWriter
 from framework.run import RunAddress
 from framework.run.builder import Pipeline
 from framework.run.run_context import RunContext
+from tools.observability import run_registry
 from tools.observability.run_log import RunLog
 from tools.observability.run_registry import RunRegistry
 
@@ -145,6 +146,86 @@ def test_latest_run_per_pipeline_returns_the_most_recent_summary_each(tmp_path):
         r["pipeline"]: r["pipeline_run_id"] for r in registry.latest_run_per_pipeline()
     }
     assert latest == {"alpha": alpha_latest, "beta": beta_only}
+
+
+def test_latest_run_breaks_an_exact_tie_by_the_later_record(tmp_path):
+    log_path = tmp_path / "runs.log"
+    at = "2026-06-23T09:00:00+00:00"
+    _write_records(
+        log_path,
+        [
+            _record("older", "alpha", "run", "ok", "2026-06-22T09:00:00+00:00"),
+            _record("tied-first", "alpha", "run", "ok", at),
+            _record("tied-last", "alpha", "run", "error", at),
+            _record("unfinished", "alpha", "read", "ok", "2026-06-24T09:00:00+00:00"),
+        ],
+    )
+    registry = RunRegistry(tmp_path / "registry.db")
+    registry.ingest(log_path)
+
+    (each,) = registry.latest_run_per_pipeline()
+    assert each["pipeline_run_id"] == "tied-last"
+    assert registry.latest_run("alpha") == each
+
+
+def test_latest_run_of_a_pipeline_that_never_ran_is_none(tmp_path):
+    registry = RunRegistry(tmp_path / "registry.db")
+
+    assert registry.latest_run("alpha") is None
+    assert registry.latest_run_per_pipeline() == []
+
+
+def _counting_connect(ops):
+    """A ``connect`` whose connections tally the SQLite instructions they run."""
+
+    def connect(db_path, busy_timeout_ms=5000):
+        con = real_connect(db_path, busy_timeout_ms)
+        con.set_progress_handler(lambda: ops.append(1), 1)
+        return con
+
+    real_connect = run_registry.connect
+    return connect
+
+
+@pytest.mark.parametrize("existing", [False, True], ids=["new file", "existing file"])
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda registry: registry.latest_run_per_pipeline(),
+        lambda registry: registry.latest_run("alpha"),
+    ],
+    ids=["every pipeline", "one pipeline"],
+)
+def test_latest_run_costs_the_same_however_long_the_history(
+    tmp_path, monkeypatch, read, existing
+):
+    # ``cli status`` used to reread the whole history once per run, so it took
+    # minutes on a long-lived registry and locked out every writer meanwhile.
+    def work(runs):
+        log_path = tmp_path / f"{runs}.log"
+        _write_records(
+            log_path,
+            [
+                _record(f"{name}{i}", name, step, "ok", f"2026-06-23T{i:06d}")
+                for i in range(runs)
+                for name in ("alpha", "beta")
+                for step in ("read", "run")
+            ],
+        )
+        db_path = tmp_path / f"{runs}.db"
+        RunRegistry(db_path).ingest(log_path)
+        if existing:
+            # A registry already on the share has to gain the index too.
+            with sqlite3.connect(db_path) as con:
+                con.execute("DROP INDEX idx_run_records_latest_run")
+            RunRegistry(db_path).query_runs(pipeline="none")
+        ops = []
+        with monkeypatch.context() as patch:
+            patch.setattr(run_registry, "connect", _counting_connect(ops))
+            assert read(RunRegistry(db_path))
+        return len(ops)
+
+    assert work(runs=400) < work(runs=20) * 1.5
 
 
 def _run_failing_pipeline(log_path, name="cases"):
