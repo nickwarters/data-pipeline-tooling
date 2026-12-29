@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 
 import { installDom } from './_dom-stub.js';
 import { makeCaseRow, makePermissions } from './helpers/fixtures.js';
+import { makeLoader } from './helpers/case-loader.js';
 import { configureAppSections } from './helpers/configure-sections.js';
 
 configureAppSections();
@@ -111,6 +112,26 @@ test('gate 1: neither Appeal Section is reachable, for any role, on any Case', (
           `${section} × ${role} with ${raisedBy} raising`
         );
       }
+    }
+  }
+});
+
+test('gate 1: the Case page offers neither Appeal tab on a completed Complaint', async () => {
+  // Asked through the loader, whose access map is what the tab strip draws
+  // from: a gate only `evaluateAccess` honours leaves the tabs on screen.
+  for (const viewer of [
+    caps({ ownedJourneyCaseTypes: ['complaints'] }),
+    caps({ isControls: true }),
+  ]) {
+    const loader = makeLoader({
+      row: completedCase({ caseType: 'complaints' }),
+      currentUserId: 'viewer',
+      capabilities: viewer,
+    });
+    await loader.load();
+    assert.equal(loader.error, null);
+    for (const section of APPEAL_SECTIONS) {
+      assert.equal(loader.access[section], 'hidden', section);
     }
   }
 });

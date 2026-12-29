@@ -3,13 +3,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  evaluateSectionsAccess,
   getSectionPlugin,
   getSectionPlugins,
   registerSectionPlugin,
   sectionIds,
   summaryBlockIds,
 } from '../src/sections/registry.js';
+import { evaluateSectionsAccess } from '../src/services/section-access.js';
 
 // Capability: an engine nobody has composed refuses to answer.
 //

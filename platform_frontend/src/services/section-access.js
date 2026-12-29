@@ -227,3 +227,34 @@ export function evaluateAccess(
   }
   return 'hidden';
 }
+
+/**
+ * The viewer's resolved mode for every registered Section, keyed by id.
+ *
+ * Asks `evaluateAccess` for each one rather than the plugins directly, so the
+ * rules that sit ahead of a plugin's own (what the Case Type leaves out, what
+ * is switched off) hold on the page that renders this map.
+ *
+ * @param {{
+ *   caseRow: import('../sharepoint-client.js').CaseRow,
+ *   roles: Role[],
+ *   capabilities?: import('./permissions.js').Capabilities,
+ *   config?: import('../sharepoint-client.js').CaseTypeConfig,
+ *   catalogue?: import('../sharepoint-client.js').QuestionDefinition[],
+ * }} input
+ * @returns {Record<string, Mode>}
+ */
+export function evaluateSectionsAccess({
+  caseRow,
+  roles,
+  capabilities,
+  config,
+  catalogue,
+}) {
+  return Object.fromEntries(
+    sectionIds().map((section) => [
+      section,
+      evaluateAccess(section, roles, caseRow, config, catalogue, capabilities),
+    ])
+  );
+}

@@ -1106,3 +1106,28 @@ test('CaseLoader.load(): a Case Type without a selection loads its whole bank', 
   );
   assert.deepEqual(Object.keys(loader.answers), ['q-mortgage']);
 });
+
+// --- What a Case Type leaves out ---
+
+test('CaseLoader.load(): a Section the Case Type leaves out is hidden on the page', async (t) => {
+  const slug = registerFixtureCaseType(t, 'few-sections', async () => ({
+    default: /** @type {any} */ ({
+      listName: 'Cases-FewSections',
+      questions: [],
+      sections: { summary: {}, issues: {} },
+      computeOutcome: () => ({ outcome: 'pass' }),
+      outcomeOptions: [{ id: 'pass', wording: 'Pass', severity: 0 }],
+      defaultOutcomeId: 'pass',
+    }),
+  }));
+
+  const loader = makeLoader({
+    row: { caseType: slug, status: 'In-progress' },
+  });
+  await loader.load();
+
+  const shown = Object.keys(loader.access).filter(
+    (section) => loader.access[section] !== 'hidden'
+  );
+  assert.deepEqual(shown.sort(), ['issues', 'summary']);
+});

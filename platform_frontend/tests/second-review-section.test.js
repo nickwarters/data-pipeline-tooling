@@ -10,11 +10,13 @@ import { makeLoader } from './helpers/case-loader.js';
 import { configureAppSections } from './helpers/configure-sections.js';
 import { APP_CONFIG } from '../src/app-config.js';
 import {
-  evaluateSectionsAccess,
   getSectionPlugin,
   getSectionPlugins,
 } from '../src/sections/registry.js';
-import { ROLES } from '../src/services/section-access.js';
+import {
+  ROLES,
+  evaluateSectionsAccess,
+} from '../src/services/section-access.js';
 import { checkCaseTypes } from '../scripts/verify-config.js';
 import complaintsConfig from '../case-types/complaints.js';
 
