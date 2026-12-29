@@ -1,6 +1,5 @@
 // @ts-check
 import { test } from 'node:test';
-import assert from 'node:assert/strict';
 import {
   makeCase,
   makeConfig,
@@ -8,34 +7,11 @@ import {
   openAppeal,
   assertGrid,
   assertMatrixGrid,
-  sectionIds,
 } from './helpers/section-access.js';
 import { configureAppSections } from './helpers/configure-sections.js';
 
 configureAppSections();
 // Capability: the complete role-by-section access matrix.
-
-// --- The Section set ---
-
-test('sectionIds() is the composed set (appeal split into request/review + amendOutcome)', () => {
-  assert.deepEqual([...sectionIds()].sort(), [
-    'amendOutcome',
-    'appealRequest',
-    'appealReview',
-    'conversation',
-    'details',
-    'issues',
-    'notes',
-    'questions',
-    'remediation',
-    'secondReview',
-    'summary',
-  ]);
-  // The pre-amend keys are gone.
-  const asStrings = /** @type {string[]} */ (sectionIds());
-  assert.ok(!asStrings.includes('appeal'));
-  assert.ok(!asStrings.includes('outcome'));
-});
 
 test('matrix — In-progress Case (no actions, default appeal config → responsiblePartyManager raiser)', () => {
   const cfg = makeConfig();

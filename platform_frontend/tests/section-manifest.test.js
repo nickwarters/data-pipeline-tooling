@@ -67,8 +67,11 @@ test('sectionIds() is derived from the registry', () => {
   assert.deepEqual([...sectionIds()], sectionIds());
 });
 
-test('summaryBlockIds() is derived from the registry (summary blocks in order)', () => {
+test('summaryBlockIds() is derived from the registry', () => {
   assert.deepEqual([...summaryBlockIds()], summaryBlockIds());
+});
+
+test('summaryBlockIds() returns Summary blocks in canonical order', () => {
   // Unchanged observable set: Conversation, Summary itself and the appeal /
   // amend Sections never appear as Summary blocks.
   assert.deepEqual(
@@ -98,8 +101,11 @@ test('registered plugins derive tab order and ids', () => {
       'amendOutcome',
     ]
   );
-  // Conversation is never a tab.
-  assert.ok(!tabs.some((t) => /** @type {string} */ (t.id) === 'conversation'));
+});
+
+test('Conversation is never a tab', () => {
+  const conversation = getSectionPlugins().find((p) => p.id === 'conversation');
+  assert.equal(conversation?.tab, false);
 });
 
 // --- Consistency contracts ---
