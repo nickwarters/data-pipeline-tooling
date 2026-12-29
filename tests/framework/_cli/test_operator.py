@@ -521,6 +521,28 @@ def test_status_shows_latest_run_per_pipeline(tmp_path):
     assert "ok" in result.stdout
 
 
+def test_status_of_one_pipeline_shows_only_its_latest_run(tmp_path):
+    for run_date in ("2026-05-28", "2026-05-29"):
+        _cli(
+            "run",
+            "clipipelines/_source",
+            "--base-dir",
+            str(tmp_path),
+            "--run-date",
+            run_date,
+        )
+    runs = _cli("runs", "--base-dir", str(tmp_path), "--pipeline", "_source")
+    first, last = runs.stdout.splitlines()
+    assert first != last
+
+    one = _cli("status", "--base-dir", str(tmp_path), "--pipeline", "_source")
+    never_ran = _cli("status", "--base-dir", str(tmp_path), "--pipeline", "nope")
+
+    assert one.stdout.splitlines() == [last]
+    assert never_ran.returncode == 0, never_ran.stderr
+    assert "no matching runs" in never_ran.stdout
+
+
 def test_log_summarizes_a_run_log_file(tmp_path):
     assert (
         _cli(
