@@ -725,6 +725,7 @@ registry.ingest("/path/to/share/cases/runs.log")   # idempotent
 
 registry.query_runs(pipeline="cases", status="error")  # narrow by pipeline/status
 registry.latest_run_per_pipeline()                     # one row per pipeline
+registry.latest_run("cases")                           # one pipeline's row, or None
 registry.runs_that_warned()                            # tolerated warns (incl. drift)
 registry.records_for_run(pipeline_run_id)              # every step of one run
 registry.latest_success(RunAddress.for_pipeline("cases"), on=date(2026, 6, 23))

@@ -78,6 +78,15 @@ _CREATE_RUN_SUMMARY_INDEX = """
     WHERE step = 'run'
 """
 
+# Serves the "latest run" reads behind ``cli status``. Partial on purpose: one
+# entry per run rather than per step keeps it small and cheap to maintain on
+# ingest. A query must spell ``step = 'run'`` as a literal for SQLite to use it.
+_CREATE_LATEST_RUN_INDEX = """
+    CREATE INDEX IF NOT EXISTS idx_run_records_latest_run
+    ON run_records (pipeline, timestamp)
+    WHERE step = 'run'
+"""
+
 # The step address of a record that predates the column: derived from the
 # pipeline and step it already carries.
 _BACKFILL_STEP_ADDRESS = """
@@ -153,9 +162,9 @@ class RunRegistry:
         transaction — until that row exists the work is considered outstanding,
         and a file that still has rows awaiting an address gets them.
 
-        The run-summary index needs no ledger row: it is one atomic statement,
-        and its presence in the file is the record that it was built. It comes
-        last because a legacy file only gains the column it covers above.
+        The run-summary indexes need no ledger row: each is one atomic statement,
+        and its presence in the file is the record that it was built. They come
+        last because a legacy file only gains the column one of them covers above.
         """
         con.execute(_CREATE_RUN_RECORDS)
         con.execute(_CREATE_INGEST_PROGRESS)
@@ -170,6 +179,7 @@ class RunRegistry:
             _mark_migration_applied(con, _STEP_ADDRESS_BACKFILL)
             con.commit()
         con.execute(_CREATE_RUN_SUMMARY_INDEX)
+        con.execute(_CREATE_LATEST_RUN_INDEX)
 
     def ingest(self, log_path: str | os.PathLike[str]) -> int:
         """Load a RunLog JSONL file into the store; return the count of new records.
@@ -487,20 +497,45 @@ class RunRegistry:
             (),
         )
 
+    def latest_run(self, pipeline: str) -> dict | None:
+        """The most recent run summary of one pipeline, or ``None`` if it never ran."""
+        rows = self._select(
+            "WHERE step = 'run' AND pipeline = ? "
+            "ORDER BY timestamp DESC, rowid DESC LIMIT 1",
+            (pipeline,),
+        )
+        return rows[0] if rows else None
+
     def latest_run_per_pipeline(self) -> list[dict]:
         """The most recent run summary for each pipeline — one row per pipeline.
 
         "Latest" is by emit ``timestamp`` (``rowid`` breaks an exact tie), so the
         answer to "did last night's run for pipeline X succeed?" is a single row
         per X.
+
+        The recursive step hops from one pipeline name to the next through the
+        index, and each name then seeks its own latest run. The cost follows the
+        number of pipelines, not the length of their history: over a share, every
+        page of history read is a round trip, and a slow read holds off writers.
         """
         return self._select(
             """
-            WHERE step = 'run' AND rowid = (
-                SELECT rowid FROM run_records inner_r
-                WHERE inner_r.step = 'run'
-                  AND inner_r.pipeline = run_records.pipeline
-                ORDER BY timestamp DESC, rowid DESC LIMIT 1
+            WHERE rowid IN (
+                WITH RECURSIVE names(pipeline) AS (
+                    SELECT MIN(pipeline) FROM run_records WHERE step = 'run'
+                    UNION ALL
+                    SELECT (
+                        SELECT MIN(pipeline) FROM run_records
+                        WHERE step = 'run' AND pipeline > names.pipeline
+                    )
+                    FROM names WHERE names.pipeline IS NOT NULL
+                )
+                SELECT (
+                    SELECT rowid FROM run_records
+                    WHERE step = 'run' AND pipeline = names.pipeline
+                    ORDER BY timestamp DESC, rowid DESC LIMIT 1
+                )
+                FROM names
             )
             ORDER BY pipeline
             """,
