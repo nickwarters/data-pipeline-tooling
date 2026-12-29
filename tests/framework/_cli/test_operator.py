@@ -312,6 +312,100 @@ def test_dry_run_passes_params_to_the_previewed_pipeline(tmp_path):
     assert not (tmp_path / "fixture" / "raw.db").exists()
 
 
+def test_orchestrate_plan_previews_the_pass_without_running_it(tmp_path):
+    result = _cli(
+        "orchestrate",
+        "--app",
+        "cliapp",
+        "--base-dir",
+        str(tmp_path),
+        "--run-date",
+        "2026-05-29",
+        "--plan",
+    )
+
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    assert lines[0].split()[:4] == ["2026-05-29", "fixture", "_source", "ready"]
+    assert lines[0].endswith("schedule daily is due")
+    assert lines[1].split()[:4] == ["2026-05-29", "fixture", "_downstream", "ready"]
+    # Nothing ran and no decision was recorded.
+    assert not (tmp_path / "fixture").exists()
+    assert not (tmp_path / "_orchestration").exists()
+
+
+def test_orchestrate_plan_reports_a_calendar_seeded_holiday_as_skipped(tmp_path):
+    calendar = tmp_path / "calendar.yml"
+    calendar.write_text("holidays:\n  - 2026-05-29\n", encoding="utf-8")
+
+    result = _cli(
+        "orchestrate",
+        "--app",
+        "cliapp",
+        "--base-dir",
+        str(tmp_path),
+        "--run-date",
+        "2026-05-29",
+        "--calendar",
+        str(calendar),
+        "--plan",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[0].split()[:4] == [
+        "2026-05-29",
+        "fixture",
+        "_source",
+        "skipped",
+    ]
+
+
+def test_orchestrate_plan_is_exclusive_with_the_run_modes(tmp_path):
+    result = _cli(
+        "orchestrate",
+        "--app",
+        "cliapp",
+        "--base-dir",
+        str(tmp_path),
+        "--plan",
+        "--once",
+    )
+
+    assert result.returncode != 0
+    assert "not allowed with argument" in result.stderr
+
+
+def test_orchestrate_runs_a_once_only_pipeline_again_only_when_forced(tmp_path):
+    # Every day a working day, so the default run date (today) is always due.
+    calendar = tmp_path / "calendar.yml"
+    calendar.write_text("weekend: []\n", encoding="utf-8")
+
+    def orchestrate(*extra):
+        return _cli(
+            "orchestrate",
+            "--app",
+            "clionceapp",
+            "--base-dir",
+            str(tmp_path),
+            "--calendar",
+            str(calendar),
+            *extra,
+        )
+
+    first = orchestrate("--once")
+    second = orchestrate("--once")
+    plan = orchestrate("--plan")
+    forced = orchestrate("--once", "--force")
+
+    assert first.returncode == 0, first.stderr
+    assert "fixture  _source  succeeded" in first.stdout
+    assert "fixture  _source  skipped  already succeeded on" in second.stdout
+    assert "allow_multiple_runs is off" in second.stdout
+    assert plan.stdout.split()[3] == "already-satisfied"
+    assert forced.returncode == 0, forced.stderr
+    assert "fixture  _source  succeeded" in forced.stdout
+
+
 def test_orchestrate_unknown_app_reports_clear_error(tmp_path):
     result = _cli(
         "orchestrate",
@@ -451,6 +545,28 @@ def test_status_shows_latest_run_per_pipeline(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "_source" in result.stdout
     assert "ok" in result.stdout
+
+
+def test_status_of_one_pipeline_shows_only_its_latest_run(tmp_path):
+    for run_date in ("2026-05-28", "2026-05-29"):
+        _cli(
+            "run",
+            "clipipelines/_source",
+            "--base-dir",
+            str(tmp_path),
+            "--run-date",
+            run_date,
+        )
+    runs = _cli("runs", "--base-dir", str(tmp_path), "--pipeline", "_source")
+    first, last = runs.stdout.splitlines()
+    assert first != last
+
+    one = _cli("status", "--base-dir", str(tmp_path), "--pipeline", "_source")
+    never_ran = _cli("status", "--base-dir", str(tmp_path), "--pipeline", "nope")
+
+    assert one.stdout.splitlines() == [last]
+    assert never_ran.returncode == 0, never_ran.stderr
+    assert "no matching runs" in never_ran.stdout
 
 
 def test_log_summarizes_a_run_log_file(tmp_path):

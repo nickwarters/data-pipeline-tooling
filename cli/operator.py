@@ -40,7 +40,10 @@ takes a required ``--app`` naming a module that exposes ``build_pipeline_sets()`
 (the schedules); execution itself is by path, exactly as ``run`` does it, so no
 handler registry is wired up front. Its working-day calendar is seeded by the
 optional ``--calendar <file>`` (a YAML calendar file of ``holidays`` and
-``weekend``); omitted, the calendar is weekends-only.
+``weekend``); omitted, the calendar is weekends-only. ``--plan`` prints
+``Orchestrator.plan()`` for the run date instead of running anything.
+``--force`` runs items again on a run date they already succeeded on, even
+without ``allow_multiple_runs=True``.
 """
 
 from __future__ import annotations
@@ -239,10 +242,15 @@ def _orchestrate(args: argparse.Namespace) -> int:
             app.build_pipeline_sets(),
             calendar,
         )
-        # The two modes are mutually exclusive at the parser, and a single pass
-        # is the default when neither is named.
+        if args.plan:
+            print(orchestrator.plan(base_dir, run_date=args.run_date, force=args.force))
+            return 0
+        # The modes are mutually exclusive at the parser, and a single pass
+        # is the default when none is named.
         if args.once or not args.loop:
-            result = orchestrator.run_due_once(base_dir, run_date=args.run_date)
+            result = orchestrator.run_due_once(
+                base_dir, run_date=args.run_date, force=args.force
+            )
             decisions = list(result.decisions)
         else:
             results = orchestrator.run_until_complete(
@@ -250,6 +258,7 @@ def _orchestrate(args: argparse.Namespace) -> int:
                 run_date=args.run_date,
                 poll_seconds=args.poll_seconds,
                 max_idle_polls=args.max_idle_polls,
+                force=args.force,
             )
             decisions = [d for result in results for d in result.decisions]
     except PipelineError as exc:
@@ -575,8 +584,8 @@ def _status(args: argparse.Namespace) -> int:
         return 1
     if args.pipeline is not None:
         # One named pipeline: its most recent run summary.
-        summaries = registry.query_runs(pipeline=args.pipeline)
-        latest = summaries[-1:] if summaries else []
+        record = registry.latest_run(args.pipeline)
+        latest = [record] if record else []
     else:
         latest = registry.latest_run_per_pipeline()
         if args.subject is not None:
@@ -633,6 +642,16 @@ def register(sub) -> None:
     mode = orchestrate.add_mutually_exclusive_group()
     mode.add_argument("--once", action="store_true", help="run one due-work pass")
     mode.add_argument("--loop", action="store_true", help="poll until due work settles")
+    mode.add_argument(
+        "--plan",
+        action="store_true",
+        help="preview what a pass would run, skip or block, without running anything",
+    )
+    orchestrate.add_argument(
+        "--force",
+        action="store_true",
+        help="run items again even if they already succeeded on the run date",
+    )
     orchestrate.add_argument(
         "--poll-seconds",
         type=float,

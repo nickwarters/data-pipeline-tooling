@@ -18,6 +18,9 @@ just the function and the `client` it was handed.
 // searchPeople(query) → Promise<PersonResult[]>
 // resolveUsers(accountNames) → Promise<Record<string, string | null>>
 // resolveManagers(accountNames) → Promise<Record<string, string | null>>
+// listSupportLog({ caseType, caseId }) → Promise<SupportLogEntry[]>
+// addSupportLogEntry(entry) → Promise<string>
+// listGroupMembers(groupName) → Promise<PersonResult[]>
 
 // Switch to mock mode: ?mock=1 in the URL
 // Add a new method: typedef → HttpSharePointClient → MockSharePointClient → fixture
@@ -45,7 +48,9 @@ The directory type-ahead behind every people picker. A blank or whitespace-only
 query short-circuits to `[]` without a request. Otherwise it POSTs to the
 people-picker endpoint across all principal sources, so it finds users who have
 never been added to this site, and reduces each result's claims `Key` to a bare
-account name.
+account name. Each result also carries the `domain` its `Key` named and the
+person's `email` when the directory has one; a `person` capture value stores
+both beside the account.
 
 The shared debounced search reports `loading` when its 200ms timer starts the
 request, not when the query is scheduled. A query replaced during that window
@@ -58,6 +63,112 @@ screen from a directory that genuinely matched nobody, which is exactly how a
 broken request went unnoticed once. Callers are expected to have a failure path:
 `createDebouncedPeopleSearch` turns a rejection into an `error` search state and
 the picker says the search is unavailable.
+
+### `listSupportLog(subject)` and `addSupportLogEntry(entry)`
+
+The **Support Log** is a separate, per-environment `CaseSupportLog` list
+(`uat_CaseSupportLog` in UAT), never a column on the Case. `listSupportLog`
+reads one Case's entries newest first, filtering on the indexed `CaseType` and
+`CaseId` columns so the read stays inside the List View Threshold however long
+the log grows. `addSupportLogEntry` appends one entry with a POST and returns
+its id; there is no update or delete, because Maintainers are granted add
+without edit. Who and when are never sent: `createdAt` and `createdBy` are
+SharePoint's own Created and Author.
+
+An entry's `Changes` cell is JSON. One that cannot be read as a list is shown as
+no changes, with a console warning, rather than failing the whole log. Any
+`Outcome` other than `not-applied` reads as `recorded`, since an entry exists
+only because an action was taken. The mock keeps the log in memory, seeded from
+`dev/fixtures/support-log.js`, and stamps appended entries from the persona and
+its clock.
+
+### Accounts outside the default domain
+
+Every method takes and returns bare account names, but SharePoint needs a full
+claims login (`i:0#.w|DOMAIN\account`) wherever it looks a person up or writes
+one: `ensureuser` behind a Person-column write, the profile read behind
+`resolveUsers`/`resolveManagers`, and the group reads and writes behind the
+Access page. Most people are in the farm's default domain (`AD_DOMAIN` in
+`src/services/account-name.js`), but not all, so the client rebuilds each login
+in the person's own domain:
+
+1. It remembers the domain of every full login SharePoint hands it: a
+   `searchPeople` result, `getCurrentUser`, a `listGroupMembers` member, each
+   expanded Person column on a Case read, and a profile's `Manager` value.
+2. An account it has not seen is looked up once, by its bare name, through the
+   people-picker endpoint. Exactly one match in one domain is used and
+   remembered; no match or several domains fall back to the default domain, and
+   a failed lookup falls back too and is tried again next time.
+3. `resolveUsers(accounts, { domains })` takes domains the caller already holds.
+   The Case loader passes the ones stored on `person` capture values, so a
+   person saved with their domain needs no lookup.
+
+The memory lasts for the client's lifetime, which is one page load. The mock
+directory has no domains and never looks anyone up.
+
+### `listGroupMembers(groupName)`
+
+The user members of one SharePoint group, as `PersonResult`s with bare account
+names. Case Support's Reassign reads `Reviewers - <type>` with it to offer only
+that Case Type's Reviewers. Members that are themselves groups (an AD security
+group, say) are skipped rather than expanded, so a Case Type whose Reviewers are
+granted only through a nested group offers nobody. Each member's site user id is
+cached, so writing them into a Person column afterwards needs no `ensureuser`
+call. In mock mode a directory person in `dev/fixtures/people.js` is a member of
+the groups listed in their private `groups` field.
+
+### `listUserGroups(account)` and `getGroupEditability(groupNames)`
+
+The two reads behind the **Access** page. `listUserGroups` returns the titles of
+every site group one person belongs to, through
+`siteusers/getbyloginname(@v)/groups`, and answers `[]` for a person SharePoint
+does not know (a 404) rather than failing, since someone who has never opened
+the site simply holds nothing. `getGroupEditability` asks, once per distinct
+name, whether the current user may change a group's membership
+(`CanCurrentUserEditMembership`) and answers `editable`, `read-only` or
+`missing` (a 404). Access change checks it before it writes anything, so a
+group the Maintainer cannot change refuses the change with nothing logged.
+Both are bound to the page's abort signal like any other read.
+
+### `addGroupMember(group, account)` and `removeGroupMember(group, account)`
+
+The two membership writes, each returning `{ ok: true }` or
+`{ ok: false, status }` and never throwing for an HTTP error. Add posts the
+login to `sitegroups/getbyname(...)/users`; remove posts to
+`.../users/removebyloginname(@v)`. Both go through the shared write path, so
+they carry the form digest and retry once on a 403.
+
+**The two are not symmetric, and the difference is the tenant's, not ours.**
+Adding someone to a group they are already in succeeds (200), so a repeated add
+is harmless. Removing someone from a group they are **not** in is an API
+error. Three rules follow:
+
+- A revoke only removes the groups the person's **freshly re-read** group list
+  contains. `runAccessChange` re-reads `listUserGroups` immediately before it
+  plans, so a page that went stale cannot trigger a remove of a non-member, and
+  a plan never includes a group the person lacks.
+- A failed remove is a failure. There is no "404 or 400 means already gone"
+  shortcut: the change is reported as `not-applied` or `partly-applied` like
+  any other failed write, with the status in the message.
+- The mock mirrors this: `addGroupMember` is idempotent, and
+  `removeGroupMember` of a non-member answers `{ ok: false, status: 400 }`.
+
+A success may come back with an empty body (200 or 204); only the status is
+read.
+
+### `listAccessLog(subject)` and `addAccessLogEntry(entry)`
+
+The **Access Log** is a single site-wide `CoraAccessLog` list. Unlike every
+other list the client reads, it is **not** environment-prefixed (there is no
+`uat_CoraAccessLog`), because the groups it records changes to are shared by
+every environment; the one exemption is a named constant in the HTTP client and
+everything else is still prefixed. `listAccessLog` reads one person's entries
+newest first, filtering on the indexed `Title` column (the person's login) so
+the read stays inside the List View Threshold. `addAccessLogEntry` appends an
+entry and returns its id; as with the Support Log there is no update or delete.
+Each entry's `Changes` cell is JSON and is read the same forgiving way, and any
+`Outcome` other than `not-applied` or `partly-applied` reads as `recorded`. The
+mock keeps the log in memory, seeded from `dev/fixtures/access-log.js`.
 
 ---
 
@@ -200,7 +311,7 @@ what was reviewed.
  */
 ```
 
-The full shape (the `Effective*` reporting columns, `Appeals`, etc.) lives in `src/sharepoint-client.js`; the fields above are the storage-relevant subset. `status` widened to three values with the lifecycle change; `reportableAt` / `remediationDueDate` are stamped at Send Actions; `amendedOutcome` carries Controls' post-completion verdict and **replaces the removed `overrides[]` blob**. The client stamps `assignedAt` itself on every write that sets `assignedReviewer` (and clears it when the Reviewer is cleared), so no caller stamps it. An outstanding row with `AssignedReviewer` must have `AssignedAt`; unassigned rows carry null. This does not require completed or void rows to carry the clock. The Action Centre's In progress filter requires that clock, orders it server-side, and never falls back to `Created`. `dueDate` on the assignment write is stamped by the _caller_, the dashboard allocation claim, because the review SLA it is computed from is per-Case-Type and the client is deliberately list-generic. See the [Case Type onboarding checklist](../case-type-onboarding.md) for the SharePoint columns behind each field.
+The full shape (the `Effective*` reporting columns, `Appeals`, etc.) lives in `src/sharepoint-client.js`; the fields above are the storage-relevant subset. `status` widened to three values with the lifecycle change; `reportableAt` / `remediationDueDate` are stamped at Send Actions; `amendedOutcome` carries Controls' post-completion verdict and **replaces the removed `overrides[]` blob**. A Maintainer's Reopen writes the live stamps back as `null`, so the stamp fields accept `null` as well as a value. The client stamps `assignedAt` itself on every write that sets `assignedReviewer` (and clears it when the Reviewer is cleared), so no caller stamps it. An outstanding row with `AssignedReviewer` must have `AssignedAt`; unassigned rows carry null. This does not require completed or void rows to carry the clock. The Action Centre's In progress filter requires that clock, orders it server-side, and never falls back to `Created`. `dueDate` on the assignment write is stamped by the _caller_, the dashboard allocation claim, because the review SLA it is computed from is per-Case-Type and the client is deliberately list-generic. See the [Case Type onboarding checklist](../case-type-onboarding.md) for the SharePoint columns behind each field.
 
 `answers` and `conversation` are stored as JSON blobs in the SharePoint list. `HttpSharePointClient` handles the serialisation/deserialisation; consumers always receive and send parsed JS objects.
 

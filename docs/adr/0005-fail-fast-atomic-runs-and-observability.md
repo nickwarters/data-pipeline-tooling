@@ -87,7 +87,7 @@ stated once rather than re-derived per Writer.
 - Each expected failure carries a triage category (`data` / `operational` /
   `config`) on the run log so an operator can route a failure without reading
   every message; a bug carries none, and keeps its traceback. (Amended by
-  [ADR-0030](0030-a-transformer-crash-is-a-located-transform-error.md): a crash
+  [ADR-0034](0034-a-transformer-crash-is-a-located-transform-error.md): a crash
   inside a transform step's transformer is re-raised as a located
   `TransformError`, category `code`, with the original chained.)
 - Re-driving stays idempotent per artifact: each writer owns its own load strategy

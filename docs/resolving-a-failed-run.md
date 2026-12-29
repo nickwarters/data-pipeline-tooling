@@ -95,7 +95,7 @@ won't open stays a raw traceback rather than being dressed up as an expected
 failure — that is the expected-failure-vs-bug line.
 
 A **transformer crash** used to sit on that side of the line too, and no longer
-does ([ADR-0030](adr/0030-a-transformer-crash-is-a-located-transform-error.md)).
+does ([ADR-0034](adr/0034-a-transformer-crash-is-a-located-transform-error.md)).
 A transformer is the pipeline author's own code, very often an inline lambda,
 and its raw traceback named neither the step nor the lambda — thirty frames of
 pandas ending in `KeyError: 'total'`. It now arrives as:

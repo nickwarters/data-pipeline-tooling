@@ -29,6 +29,7 @@ import { addWorkingDays } from '../lib/add-working-days.js';
 import {
   ENGLAND_WALES_HOLIDAYS,
   REMEDIATION_SLA_WORKING_DAYS,
+  REVIEW_SLA_WORKING_DAYS,
 } from '../config/working-days.js';
 // The one definition of "this Case carries remediation": the Remediation
 // Section has ≥1 row. Deliberately catalogue-aware — see `hasTrackableRemediation`.
@@ -188,6 +189,67 @@ export function buildVoidTransition({
     voidedBy: currentUserId,
     onHold: false,
     placedOnHoldAt: null,
+    ...awaitingFrontlineCleared(),
+  };
+}
+
+/**
+ * Release an In-progress Case back to the pot: no Reviewer, manager, Due Date or hold; Answers are kept.
+ *
+ * @returns {Partial<CaseRow>}
+ */
+export function buildUnassignTransition() {
+  return {
+    status: CASE_STATUS.TO_ALLOCATE,
+    assignedReviewer: '',
+    assignedReviewerManager: null,
+    dueDate: null,
+    onHold: false,
+    placedOnHoldAt: null,
+  };
+}
+
+/**
+ * The date a reopened Case's review clock restarts at, the review SLA from the moment it was reopened.
+ *
+ * @param {string} reopenedAt
+ * @param {number} [reviewSlaWorkingDays]
+ * @returns {string}
+ */
+export function reopenedDueDate(
+  reopenedAt,
+  reviewSlaWorkingDays = REVIEW_SLA_WORKING_DAYS
+) {
+  return addWorkingDays(
+    reopenedAt,
+    reviewSlaWorkingDays,
+    ENGLAND_WALES_HOLIDAYS
+  );
+}
+
+/**
+ * Reopen a Completed Case: clear the stamps its completion wrote and return it to In-progress.
+ *
+ * @param {{ reviewSlaWorkingDays?: number, now?: () => Date }} [input]
+ * @returns {Partial<CaseRow>}
+ */
+export function buildReopenTransition({
+  reviewSlaWorkingDays,
+  now = () => new Date(),
+} = {}) {
+  return {
+    status: CASE_STATUS.IN_PROGRESS,
+    reportableAt: null,
+    completedAt: null,
+    outcomeAtCompletion: null,
+    hadRemediation: null,
+    effectiveOutcome: null,
+    effectiveHadRemediation: null,
+    outcomeOverridden: null,
+    amendedOutcome: null,
+    remediationDueDate: null,
+    dueDate: reopenedDueDate(now().toISOString(), reviewSlaWorkingDays),
+    // Nothing is owed to the Responsible Party while the Reviewer corrects the Case.
     ...awaitingFrontlineCleared(),
   };
 }

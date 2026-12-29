@@ -41,7 +41,8 @@ requires every _failed_ Answer to carry an explicit **Remediation Required** dec
 every sent action has been resolved on the **Remediation** Section (the actions path — see
 **Case Status** and **Reportable**). Not the same as **Reportable**: on the
 actions path a Case is Reportable (its Answers frozen, Outcome snapshotted) at **Send
-Actions**, then only later Completed.
+Actions**, then only later Completed. A Maintainer's **Reopen** can return it to
+`In-progress`, clearing `completedAt` until it is completed again.
 _Avoid_: Closed, finished, done
 
 **Void Case**:
@@ -97,9 +98,10 @@ every live Case in the list. Nothing is stamped on it yet: no Assigned Reviewer,
 `DueDate` — the review SLA is stamped by the claim, so no review clock runs against an
 unclaimed Case and it can never read as overdue. The claim moves it to `In-progress` in
 the **same PATCH** as the Reviewer, under one `If-Match`, so no row can hold a Reviewer
-while still advertising itself as unclaimed. Nothing returns a Case to it: an
-`In-progress` Case handed to a different Reviewer is _reassigned_, which leaves the
-status alone.
+while still advertising itself as unclaimed. The one way back into it is a
+Maintainer's **Un-assign** from **Case Support**, which releases an `In-progress` Case
+to be claimed again; an `In-progress` Case handed to a named Reviewer is _reassigned_,
+which leaves the status alone.
 _Avoid_: Pending, Unassigned (the state of the person field, not the lifecycle),
 New
 
@@ -109,7 +111,9 @@ The milestone at which a Case's **Answers** freeze and its **Outcome** snapshots
 when actions are **sent** (`Actions In Progress`) or, with no actions, when the Case is
 **Completed**. Equivalently `status ∈ { Actions In Progress, Completed }`. Timestamped as
 `reportableAt`. Past this point a newly-applicable **Question Definition** no longer
-reopens the Case. Distinct from `completedAt`, which marks final closure only.
+reopens the Case; the one way back is a Maintainer's **Reopen** of a `Completed` Case
+from **Case Support**, which clears the milestone so the Case can reach it again.
+Distinct from `completedAt`, which marks final closure only.
 
 A **Void Case** is frozen but was **not** necessarily Reportable: voiding freezes the
 Answers without stamping an Outcome, so "the Answers are frozen" (`isFrozen`) and "a
@@ -193,7 +197,7 @@ The bulk-marking control on a **Question Group** a **Case Type** has opted in �
 _Avoid_: Group Verdict (the former name), Bulk outcome, Group answer
 
 **Applicable Question**:
-A **Question Definition** that, given the current state of a Case's **Answers**, should be presented to the **Reviewer**. Computed live by evaluating conditional triggers — not a stored set.
+A **Question Definition** that, given the current state of a Case's **Answers**, should be presented to the **Reviewer**. Computed live by evaluating conditional triggers — not a stored set. Before any trigger is evaluated, a **Case Type** may narrow its bank for one Case by that Case's own attributes (its **Case Details** values), through a `selectQuestions(questions, details)` function on its module. It is code, like `computeOutcome`, and it can only narrow. A question it drops is not applicable to that Case, and Answers to it are dropped when the Case is loaded. It re-runs every time the Case is opened, so a change to the Case's details is reflected until the Case freezes at **Reportable**. ([ADR-0056](./docs/adr/0056-case-types-select-questions-by-case-attributes-in-code.md))
 
 **Answer**:
 A **Reviewer**'s response to one **Question Definition** for one **Case**. Carries a value, an optional **Answer Justification**, and zero-to-many **Remediation Actions**.
@@ -380,7 +384,9 @@ assessed) — an **Adviser** by group membership, named on one specific **Case**
 from the **Reviewer**. One per **Case**. Distinct from an **Attributed Party** (which is
 per-failure, not per-Case). The **Assigned Reviewer** _sets_ the Responsible Party in-app,
 at the bottom of the **Issues** Section, before **Send Actions**; it cannot be changed
-after send. The field only appears — and is only required — once at least one failed
+after send. Before send it can be replaced by choosing someone else, or cleared back to
+nobody with the clear button beside the name, which leaves the field asking for a Party
+again while remediation is still required. The field only appears — and is only required — once at least one failed
 **Answer**'s "Is remediation required?" decision is `yes`: with nothing to send there is
 nobody to send it to (#677). Before **Send Actions**, withdrawing the last such decision
 clears any stored Responsible Party and removes the value from the Case tables' Responsible
@@ -445,7 +451,7 @@ outcome changes once the Case is **Reportable**; the QA Check / **Answer Overrid
 _Avoid_: QA Reviewer (retired), Auditor, Checker
 
 **Attributed Party**:
-The single SharePoint user identified as responsible for one specific _failed_ **Answer**. Optional and zero-or-one per failed Answer. Distinct from the **Responsible Party**: a Case has exactly one Responsible Party (whose work is under review), but multiple people may have had a hand in the process, and any single failure may be attributed to a different person. Stored inside the Answer as a bare account name plus a cached display name (`{ loginName, displayName }`), always directory-resolved — the pair only ever comes from a people-picker search result, never from typed text; the claims prefix and AD domain are single constants reattached at lookup time. Resolved to an authoritative display name at page load via the User Profile read (`GetPropertiesFor`), with the cached name as fallback. Settable only by the **Assigned Reviewer** of a Case that has not yet reached **Reportable**, and frozen once the Case is **Completed**. Stripped automatically when its Answer is no longer a failure. Does not affect the **Outcome**. As of the capture-engine unification, attribution is no longer a dedicated `attributedParty` Answer property: it is expressed as an **Issue Capture Field** of type `person` (optionally tagged `role: 'attributedParty'`), often shown conditionally via `showWhen` (e.g. Case Type A reveals it only when "Originator" = Distribution). The `{loginName, displayName}` storage and strip/freeze lifecycle are unchanged; only its declaration and storage location moved into `captureGroups` / `Answer.capture`.
+The single SharePoint user identified as responsible for one specific _failed_ **Answer**. Optional and zero-or-one per failed Answer. Distinct from the **Responsible Party**: a Case has exactly one Responsible Party (whose work is under review), but multiple people may have had a hand in the process, and any single failure may be attributed to a different person. Stored inside the Answer as a bare account name plus a cached display name (`{ loginName, displayName }`), with the person's AD `domain` and `email` beside them when the directory named them, always directory-resolved — the values only ever come from a people-picker search result, never from typed text; the claims prefix and the person's domain are reattached at lookup time, falling back to the farm's default domain when the domain is unknown. Resolved to an authoritative display name at page load via the User Profile read (`GetPropertiesFor`), with the cached name as fallback. Settable only by the **Assigned Reviewer** of a Case that has not yet reached **Reportable**, and frozen once the Case is **Completed**. Stripped automatically when its Answer is no longer a failure. Does not affect the **Outcome**. As of the capture-engine unification, attribution is no longer a dedicated `attributedParty` Answer property: it is expressed as an **Issue Capture Field** of type `person` (optionally tagged `role: 'attributedParty'`), often shown conditionally via `showWhen` (e.g. Case Type A reveals it only when "Originator" = Distribution). The `{loginName, displayName}` storage and strip/freeze lifecycle are unchanged; only its declaration and storage location moved into `captureGroups` / `Answer.capture`.
 _Avoid_: Responsible Party (case-level, a different concept), Owner, Culprit, Blame, Assignee
 
 **Reviewer Manager**:
@@ -456,7 +462,7 @@ each Case, broken down by **Case Type** and naming each Reviewer's leading **Voi
 _Avoid_: Team Lead, Reviewer Supervisor
 
 **Responsible Party Manager**:
-A SharePoint user in the Responsible Party Managers **SharePoint Group** who manages a team of **Responsible Parties** (e.g. the line manager of a group of call-centre agents being assessed). Sees the `#/reports/responsible-party-team` report — a 12-calendar-month view of their team's assessed Cases, broken down by pass / fail / had-remediation, totalled and per-Responsible-Party. The relationship "Responsible Party X is managed by Responsible Party Manager Y" is denormalised onto every **Case** row as `responsiblePartyManager` (a user field), and **today that field is the authority**: `resolveRoles` grants the Role by matching it. The decision on the manager fields is that this is wrong and _is to change_ — because this role posts in the **Conversation** it is an access-control input and must be _current_, so it is to be resolved live from the directory at Case load, failing closed if the lookup fails, with the column retained as a written record rather than the authority. `SharePointClient.resolveManagers` now resolves the directory edge, but `resolveRoles` does not yet consume it and no manager column is written, so a stale row currently decides who may post. Once `resolveRoles` consumes the lookup the two manager fields will look alike and behave differently: `assignedReviewerManager` is an allocation-time operational cache/query input for live reads, not the settled-history authority; `responsiblePartyManager` is always now — and when a Responsible Party's manager changes mid-Case the outgoing manager will lose posting rights at the next Case load, with their existing **Messages** staying in the thread, attributed to them. Conventionally distinct from **Reviewer Manager**, though nothing in code depends on that. On a Case they read the **Remediation** Section's breakdown (without the Reviewer's fields) and, like the **Responsible Party** they manage, post in the **Conversation** — their interface for chasing remediation with the **Reviewer**. Withdrawing that posting right — so the Conversation has two parties and the data pipeline's notification rule has one recipient rather than two — **was considered and rejected**: chasing remediation is what the role is for, and a downstream pipeline's simplicity does not buy a shipped access right (data pipeline [ADR-0024](../docs/adr/0024-notification-recipients-are-the-two-parties-who-did-not-speak-last.md); the `section-access.js` matrix is unchanged).
+A SharePoint user in the Responsible Party Managers **SharePoint Group** who manages a team of **Responsible Parties** (e.g. the line manager of a group of call-centre agents being assessed). Sees the `#/reports/responsible-party-team` report — a 12-calendar-month view of their team's assessed Cases, broken down by pass / fail / had-remediation, totalled and per-Responsible-Party. The relationship "Responsible Party X is managed by Responsible Party Manager Y" is denormalised onto every **Case** row as `responsiblePartyManager` (a user field), and **today that field is the authority**: `resolveRoles` grants the Role by matching it. The decision on the manager fields is that this is wrong and _is to change_ — because this role posts in the **Conversation** it is an access-control input and must be _current_, so it is to be resolved live from the directory at Case load, failing closed if the lookup fails, with the column retained as a written record rather than the authority. `SharePointClient.resolveManagers` now resolves the directory edge, and saving a **Responsible Party** records the manager it gives in the same PATCH (nobody, if the lookup fails; clearing the Responsible Party clears it). `resolveRoles` does not yet consume the lookup live, so the manager recorded when the Responsible Party was last saved currently decides who may post. Once `resolveRoles` consumes the lookup the two manager fields will look alike and behave differently: `assignedReviewerManager` is an allocation-time operational cache/query input for live reads, not the settled-history authority; `responsiblePartyManager` is always now — and when a Responsible Party's manager changes mid-Case the outgoing manager will lose posting rights at the next Case load, with their existing **Messages** staying in the thread, attributed to them. Conventionally distinct from **Reviewer Manager**, though nothing in code depends on that. On a Case they read the **Remediation** Section's breakdown (without the Reviewer's fields) and, like the **Responsible Party** they manage, post in the **Conversation** — their interface for chasing remediation with the **Reviewer**. Withdrawing that posting right — so the Conversation has two parties and the data pipeline's notification rule has one recipient rather than two — **was considered and rejected**: chasing remediation is what the role is for, and a downstream pipeline's simplicity does not buy a shipped access right (data pipeline [ADR-0024](../docs/adr/0024-notification-recipients-are-the-two-parties-who-did-not-speak-last.md); the `section-access.js` matrix is unchanged).
 _Avoid_: Line Manager (overloaded), RP Manager (jargon abbreviation)
 
 **Case Type Owner**:
@@ -479,6 +485,26 @@ _Avoid_: using this role in new work — use **Controls**.
 **Maintainer**:
 A platform administrator responsible for deploying and configuring the framework. When Question Bank changes are authored by a **Case Type Owner**, the Maintainer's role is to confirm (publish) the changes — not to author or approve them. Maintainers also handle SharePoint list/group provisioning and code deployments.
 _Avoid_: Admin (overloaded with SharePoint admin), developer
+
+**Case Support**:
+The **Maintainer**'s page (`#/case-support`) for correcting a **Case** the people working it cannot, so that support never restores a SharePoint version or hand-edits a list item. A Maintainer finds any Case by its **Case Reference** across every **Case Type**, sees its key facts, and takes one of a fixed set of named **support actions** on it: inspect its fields and version history, reopen it, reassign or un-assign it, clear stale Action Centre flags or reset its Due Date, or void it after completion. Each action will ask for a reason and be recorded in the **Support Log**, which the page shows beside the Case. Deliberately _not_ a general field editor, which would only move hand-editing into the app. The page, its lookup, the Support Log, **Reopen**, **Reassign** and **Un-assign** exist so far; the other actions are shown as not yet available. Reassign moves a Case to another **Reviewer** chosen only from its **Case Type**'s own `Reviewers - <type>` group, and restamps the assignment time and the Reviewer Manager in the same `If-Match` guarded write the allocation claim uses; status and Due Date are left alone. A Case with no Reviewer yet (**`To-allocate`**) or a **Void** one cannot be reassigned. Reassigning the Responsible Party or the managers directly is not built. Un-assign returns an `In-progress` Case to **`To-allocate`** in one guarded write, clearing its Assigned Reviewer, assignment time, Reviewer Manager, Due Date and any hold, and keeping the Answers entered so far for whoever claims it next; it is offered for no other status, because a Completed Case needs Reopen first. **Reopen** is offered for `Completed` Cases only, and is refused with a reason on the card for any other status and for a Case with an open Appeal; an `Actions In Progress` Case is refused because its actions are still with the **Responsible Party**.
+_Avoid_: Admin view, admin page
+
+**Reopen**:
+The **Maintainer**'s **Case Support** action that returns a `Completed` Case to `In-progress` so its **Assigned Reviewer** can correct it, with a mandatory reason. The reversal of the rule that a Reportable Case never goes back, and the only way back. Not offered for `Actions In Progress`, whose actions are still with the **Responsible Party**. One `If-Match` guarded write clears every stamp the **Reportable** milestone wrote (`reportableAt`, `completedAt`, the Outcome snapshot and `effectiveOutcome` columns, `remediationDueDate`, any **Amended Outcome**), restarts the Due Date from the **Case Type**'s review SLA and stops the Case awaiting the **Responsible Party**. Nothing new is added to the Case row: what the cleared stamps held is kept in the **Support Log** entry written first, which records each field before and after. The Reviewer, the **Answers**, the remediation statuses and the **Conversation** are kept, and the Case stays pinned to the **Question Bank** version it was reviewed against, so a **Question Definition** added since cannot block completing it again. While reopened the Case is `In-progress`, so the Responsible Party's view of it hides its Summary and Remediation as for any Case not yet reportable. Completing again stamps afresh, and the Case then counts in reports on the new date, not the first; sending actions again notifies the Responsible Party again. Not available for a **Void Case**, or while an **Appeal** is open.
+_Avoid_: Restore (restoring a SharePoint version is exactly what this replaces), Undo, Re-open by the Reviewer (a Reviewer cannot)
+
+**Support Log**:
+The append-only record of every **Case Support** action, one entry per action, kept in a per-environment `CaseSupportLog` SharePoint list rather than on the **Case** row. An entry names the Case (by Case Type, item id and **Case Reference**), the action, the Maintainer's reason and each field it changed from and to; SharePoint stamps who wrote it and when. The entry is written _before_ the Case is changed, so no change can land unlogged; if the Case write then fails, a second entry with the outcome `not-applied` is appended naming the first, because an entry is never edited. Maintainers can add to the list but not edit or delete, and the data pipelines land it as the `case_support_log` feed.
+_Avoid_: Audit log, admin log, support history
+
+**Access**:
+The **Maintainer**'s page (`#/access`, and `#/access/<account>` once a person is chosen) for giving, reviewing and removing people's internal CORA roles without SharePoint's group UI. A Maintainer finds a person in the directory, sees the roles they hold in role and **Case Type** language, gives or removes one with a required reason, and sees who holds each role and the person's **Access Log**. The roles it can give are **Reviewer** (per Case Type), **Reviewer Manager**, **Controls**, **Case Type Owner** (per Case Type) and **Journey Owner** (per Case Type); **Maintainer** itself is not grantable from the page, and the frontline privileges the notifications pipeline records are a separate matter it does not touch. A role is **complete** when the person holds every group it needs, for example a Case Type Owner also needs that Case Type's Reviewer access, and **incomplete** when one is missing, which the page flags and completes in one click. A change is refused rather than half made when it would strand another role (remove the Case Type Owner before the Reviewer access it needs) or when a group's membership is not the Maintainer's to change. Raw SharePoint group names appear only in a refusal or failure message and in the log's changes. The roles are shared by every environment, so a change made from UAT alters access in production, and the page says so.
+_Avoid_: Permissions page, user admin, group management
+
+**Access Log**:
+The append-only record of every **Access** change, one entry per change, kept in a single site-wide `CoraAccessLog` SharePoint list that is **not** environment-prefixed, because the groups it records are shared by every environment. An entry names the person (login and display name), the action, the role and **Case Type**, the Maintainer's reason and each group it changed from and to; SharePoint stamps who wrote it and when. Like the **Support Log**, it is written _before_ the change, and a change that then fails part way appends a second `not-applied` or `partly-applied` entry naming the first, because an entry is never edited. Maintainers can add to the list but not edit or delete, and the data pipelines land it as the `cora_access_log` feed.
+_Avoid_: Audit log, permissions history
 
 **Visitor**:
 A SharePoint user who is authenticated (browser NTLM/Kerberos passes) but does not belong to any named Case Review **SharePoint Group** — not a **Reviewer** (incl. any `Reviewers - <type>`), **Adviser**, **Reviewer Manager**, **Responsible Party Manager**, **Case Type Owner**, **Journey Owner**, **Controls**, or **Maintainer**. Cannot be an **Assigned Reviewer**, cannot produce **Answers**, has no ownership or management responsibilities. The `#/` landing page shows a Visitor a read-only explainer only — _no_ access-request affordance, because access is granted out-of-band via the team's centralised hierarchy record, outside this app; all other routes are inaccessible (enforced by SharePoint list ACLs, surfaced as UX by capability checks). Visitor is _derived_ from the absence of all other group memberships — there is no "Visitors" SharePoint group.
@@ -522,7 +548,9 @@ passes.
 
 **Allocation Capacity**:
 A **Reviewer** may hold at most three non-held **`In-progress` Cases** in total
-across all **Case Types** available to them. The limit is app-wide rather than
+across all the **Case Types** they review. Allocation draws only from the Case Types
+whose `Reviewers - <type>` group the Reviewer is in, never from every list a broad
+role such as Maintainer can read. The limit is app-wide rather than
 configured per Case Type. **`Actions In Progress`** and every other lifecycle
 status do not consume this capacity. The check is intentionally soft: the app
 totals indexed counts from each Case Type list immediately before a claim, then
@@ -565,8 +593,10 @@ tiles are that panel's four Reviewer groups — **Overdue**, **Awaiting Frontlin
 read off the same stored flags. A tile and its group are two renderings of one
 number, not two readings of one word: the lane holds every Case the Reviewer has in
 an **outstanding** status, and its tiles partition it, so they sum to the lane's own
-headline. The **Controls** and **Owner** lanes answer different questions and have no
-Action Centre counterpart.
+headline. The Reviewer lane's scope names the **Case Types** the user is a Reviewer
+for (their `Reviewers - <type>` groups) plus any Case Type they hold a Case in, never
+every list a broad role such as Maintainer can read. The **Controls** and **Owner**
+lanes answer different questions and have no Action Centre counterpart.
 
 ### Communication
 
@@ -598,7 +628,8 @@ existed and on appeal-derived ones, which carry `fromAppealId` instead. `amended
 `amendedAt` are captured explicitly for **audit** (not mined from SharePoint version
 history). Typically follows an **agreed Appeal** but does not require one. Drives the
 `effectiveOutcome` reporting column. This deliberately relaxes the old "Outcome
-is always derived, never hand-set" rule — for amended Cases only.
+is always derived, never hand-set" rule — for amended Cases only. A **Reopen** clears it, the record kept in the
+**Support Log**, so Controls amends again after the Case is completed again.
 _Avoid_: Answer Override (retired), Outcome Override, Amendment (bare), Revised Outcome
 
 **Amendment Reason**:

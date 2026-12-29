@@ -199,6 +199,64 @@ test('HttpSharePointClient: patchCase writes mutable CaseRow fields to SharePoin
   });
 });
 
+test('HttpSharePointClient: patchCase clears the completion stamps a reopen sets aside to null', async () => {
+  const { fetch, calls } = makeFetch([
+    {
+      when: (c) => c.url.endsWith('/_api/contextinfo'),
+      respond: () => digestResponse('d'),
+    },
+    {
+      when: (c) => c.method === 'PATCH',
+      respond: () =>
+        new Response(null, { status: 204, headers: { ETag: '"v2"' } }),
+    },
+    {
+      when: (c) => c.method === 'GET',
+      respond: () =>
+        new Response(
+          JSON.stringify(caseRowResponse({ Title: 'T', Notes: 'n' })),
+          { status: 200, headers: { ETag: '"v2"' } }
+        ),
+    },
+  ]);
+  const client = new HttpSharePointClient({
+    webUrl: WEB_URL,
+    fetchImpl: fetch,
+  });
+
+  await client.patchCase(
+    'case-1',
+    {
+      status: 'In-progress',
+      reportableAt: null,
+      completedAt: null,
+      outcomeAtCompletion: null,
+      hadRemediation: null,
+      effectiveOutcome: null,
+      effectiveHadRemediation: null,
+      outcomeOverridden: null,
+      amendedOutcome: null,
+      remediationDueDate: null,
+    },
+    '"v1"',
+    { listName: 'Cases-ExampleReview' }
+  );
+
+  const patch = calls.find((c) => c.method === 'PATCH');
+  assert.deepEqual(JSON.parse(String(patch?.body)), {
+    Status: 'In-progress',
+    ReportableAt: null,
+    CompletedAt: null,
+    OutcomeAtCompletion: null,
+    HadRemediation: null,
+    EffectiveOutcome: null,
+    EffectiveHadRemediation: null,
+    OutcomeOverridden: null,
+    AmendedOutcome: 'null',
+    RemediationDueDate: null,
+  });
+});
+
 test('HttpSharePointClient: patchCase writes Action Centre state flags + clocks to SP columns', async () => {
   const { fetch, calls } = makeFetch([
     {
@@ -443,6 +501,7 @@ test('HttpSharePointClient: patchCase returns 404 when the 204-write case has va
 
   assert.equal(result.ok, false);
   assert.equal(result.status, 404);
+  assert.deepEqual(result.failure, { reason: 'not-found' });
 });
 
 test('HttpSharePointClient: patchCase 200 response with neither an ETag header nor an odata.etag field falls back through the || to the same empty row etag', async () => {
@@ -473,7 +532,7 @@ test('HttpSharePointClient: patchCase 200 response with neither an ETag header n
   assert.equal(result.data?.etag, '');
 });
 
-test('HttpSharePointClient: patchCase surfaces a network error without a status as {ok:false, status:500}', async () => {
+test('HttpSharePointClient: patchCase reports a fetch that never reached SharePoint as status 0', async () => {
   const client = new HttpSharePointClient({
     webUrl: WEB_URL,
     fetchImpl: async () => {
@@ -486,7 +545,8 @@ test('HttpSharePointClient: patchCase surfaces a network error without a status 
   });
 
   assert.equal(result.ok, false);
-  assert.equal(result.status, 500);
+  assert.equal(result.status, 0);
+  assert.deepEqual(result.failure, { reason: 'network' });
 });
 
 test('HttpSharePointClient: patchCase writes status, answers and conversation to SP columns', async () => {
@@ -577,6 +637,10 @@ test('HttpSharePointClient: an unresolvable account fails the save instead of wr
 
   assert.equal(result.ok, false);
   assert.equal(result.status, 500);
+  assert.deepEqual(result.failure, {
+    reason: 'person-not-found',
+    account: 'nobody',
+  });
   assert.equal(
     calls.find((c) => c.method === 'PATCH'),
     undefined,
@@ -601,6 +665,10 @@ test('HttpSharePointClient: an EnsureUser answer with no id is a failed save, no
 
   assert.equal(result.ok, false);
   assert.equal(result.status, 500);
+  assert.deepEqual(result.failure, {
+    reason: 'person-not-found',
+    account: 'jsmith',
+  });
   assert.equal(
     calls.find((c) => c.method === 'PATCH'),
     undefined

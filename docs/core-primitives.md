@@ -722,6 +722,7 @@ registry.ingest("/path/to/share/cases/runs.log")   # idempotent
 
 registry.query_runs(pipeline="cases", status="error")  # narrow by pipeline/status
 registry.latest_run_per_pipeline()                     # one row per pipeline
+registry.latest_run("cases")                           # one pipeline's row, or None
 registry.runs_that_warned()                            # tolerated warns (incl. drift)
 registry.records_for_run(pipeline_run_id)              # every step of one run
 registry.latest_success(RunAddress.for_pipeline("cases"), on=date(2026, 6, 23))
@@ -876,9 +877,9 @@ metadata is stored under `<base_dir>/_runs/<label-stem>.log` and
 `tools.store`'s `StoreRegistry` — so the runner, the orchestrator and the
 operator CLI all read the paths from one place rather than each restating them.
 Those two are not the whole of a base directory: a third category, source
-**control state**, sits under `<base_dir>/_checkpoints/` — today the SharePoint
-`Modified` watermarks owned by `SharePointCheckpointStore`
-([adding-a-feed.md](adding-a-feed.md#sharepointcheckpointstorebase_dir--where-the-polling-got-to)).
+**control state**, sits under `<base_dir>/_checkpoints/` — one watermark per
+polled source, owned by `SourceCheckpointStore`
+([adding-a-feed.md](adding-a-feed.md#sourcecheckpointstorebase_dir--where-the-polling-got-to)).
 The fourth category is the deliverable outbox at
 `<base_dir>/deliverables/<destination>/…`, whose path owner is
 `tools.deliverables`.
@@ -1064,9 +1065,17 @@ raises `FreshnessError`, and `Orchestrator.plan()` is the read-only caller that
 renders it. The two used to hold separate copies that had already drifted apart
 in wording.
 
+A scheduled item is held to one success per run date by default
+(`allow_multiple_runs=False`): the pass records it `skipped` once it has
+succeeded that day, and `plan()` reports it `already-satisfied`, unless the pass
+is forced (`force=True` on `run_due_once`, `run_until_complete` and `plan`;
+`orchestrate --force`). A polling feed declares `allow_multiple_runs=True` to run
+every pass
+([ADR-0031](adr/0031-a-scheduled-item-runs-once-per-run-date-by-default.md)).
+
 Python definitions are canonical. YAML overrides may disable a scheduled item,
-replace its schedule timing, or override freshness windows for operations
-without changing the registered pipeline code. An override naming a set or
+replace its schedule timing, set `allow_multiple_runs`, or override freshness
+windows for operations without changing the registered pipeline code. An override naming a set or
 pipeline that does not exist is a start-up error; one that resolves but cannot
 take effect — `freshness_days` on an item declaring no dependencies, which is
 applied by rewriting each dependency — warns rather than passing silently. It is
@@ -1296,7 +1305,7 @@ A transformer that crashes — in `transform(...)` or the builder's
 `TransformError` (category `code`): the step, the transformer (a lambda by its
 file, line and source), and the author's line that raised, with the original
 chained as `__cause__`
-([ADR-0030](adr/0030-a-transformer-crash-is-a-located-transform-error.md)). `transform` and `validate` remain primitives: a validation need not follow
+([ADR-0034](adr/0034-a-transformer-crash-is-a-located-transform-error.md)). `transform` and `validate` remain primitives: a validation need not follow
 a coercion.
 
 **`transform` takes as many datasets as the builder's node took input nodes**,
