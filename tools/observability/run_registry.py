@@ -134,6 +134,16 @@ class RunRegistry:
             self._migrated = True
         return con
 
+    def migrate(self) -> None:
+        """Bring the file up to the declared shape now, rather than on first use.
+
+        For a caller about to read the table by some other route than this
+        class (a ``SqliteReader`` over it): every declared column is then
+        present. A no-op once this instance has migrated the file.
+        """
+        if not self._migrated:
+            self._connect().close()
+
     def _migrate(self, con) -> None:
         """Bring the file up to the declared shape; write only if it is behind.
 
