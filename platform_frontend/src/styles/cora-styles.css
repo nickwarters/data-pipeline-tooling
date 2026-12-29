@@ -402,7 +402,8 @@
   margin-bottom: var(--cora-space-3);
 }
 
-.cora-banner-conflict {
+.cora-banner-conflict,
+.cora-banner-failed {
   background: var(--cora-color-danger-bg);
   color: var(--cora-color-danger);
   border-color: var(--cora-color-danger);
@@ -416,6 +417,10 @@
 .cora-banner-text {
   margin: 0;
   flex: 1;
+}
+
+.cora-banner-failures {
+  padding-left: var(--cora-space-4);
 }
 
 .cora-banner-reload {
@@ -1421,19 +1426,55 @@
 }
 
 /* The person currently named, with the picker still below it: choosing again
-   is how a wrong choice is corrected. */
+   is how a wrong choice is corrected, and the button inside it clears it. The
+   tighter right padding sits the button's round hover area against the edge. */
 .cora-responsible-party-current {
   display: inline-flex;
   align-items: center;
   gap: var(--cora-space-1);
   margin: 0 0 var(--cora-space-2);
-  padding: var(--cora-space-1) var(--cora-space-3);
+  padding: var(--cora-space-1) var(--cora-space-1) var(--cora-space-1)
+    var(--cora-space-3);
   font-size: var(--cora-font-size-sm);
   font-weight: var(--cora-font-weight-medium);
   color: var(--cora-color-on-surface);
   background: var(--cora-color-surface-2);
   border: 1px solid var(--cora-color-border);
   border-radius: var(--cora-radius-pill, 999px);
+}
+
+/* Inside the pill, the one way back to nobody before the actions are sent.
+   Scoped under [data-cora-root] to out-specify the button reset (0,1,1), which
+   otherwise paints it as a solid accent button, with the reset's hover, active
+   and focus states re-declared so they cannot win it back. The 24px box keeps
+   the minimum target size while the glyph stays small. `min-width` is reset
+   because SharePoint's core styles give every button a 6em minimum width,
+   which the reset never touches and which stretches this circle into a wide
+   oval on a deployed page. */
+[data-cora-root] .cora-responsible-party-clear,
+[data-cora-root] .cora-responsible-party-clear:hover,
+[data-cora-root] .cora-responsible-party-clear:active {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  min-width: 0;
+  height: 24px;
+  margin: calc(-1 * var(--cora-space-1)) 0;
+  padding: 0;
+  font-size: var(--cora-font-size-2xs);
+  font-weight: var(--cora-font-weight-medium);
+  line-height: 1;
+  color: var(--cora-color-text-muted);
+  background: transparent;
+  border: none;
+  border-radius: 50%;
+}
+
+[data-cora-root] .cora-responsible-party-clear:hover,
+[data-cora-root] .cora-responsible-party-clear:focus-visible {
+  color: var(--cora-color-danger);
+  background: var(--cora-color-border);
 }
 
 /* Read-only once the actions are sent: the person named is who they went to.
