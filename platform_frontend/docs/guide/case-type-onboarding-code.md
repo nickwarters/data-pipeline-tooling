@@ -153,7 +153,10 @@ Field-by-field, the parts that carry behaviour:
   remediation. The universal N/A response is never a failure.
 - **`showWhen`** — the applicability graph. A question with
   `"showWhen": { "q-wr-tested": { "equals": "Yes" } }` is only an Applicable
-  Question when that answer holds. The graph must be acyclic —
+  Question when that answer holds. Every key in a condition object must hold:
+  several question ids, `$and` and `$or` side by side are all ANDed. Wrap
+  alternatives in `$or` — `{ "$or": [A, B], "q-x": … }` reads "(A or B) and
+  q-x". The graph must be acyclic —
   `detectCycles` in
   [src/evaluators/applicability-evaluator.js](../../src/evaluators/applicability-evaluator.js)
   is asserted in tests (Step 7).

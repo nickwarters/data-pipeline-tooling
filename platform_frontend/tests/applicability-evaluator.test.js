@@ -326,7 +326,6 @@ test('allApplicableAnswered: returns true when only non-applicable questions are
 // --- evalCondition / evalOp edge cases ---
 
 test('evaluate: showWhen with mixed $and and direct keys', () => {
-  // evalCondition iterates Object.entries(cond)
   const catalogue = [
     q('q1'),
     q('q2'),
@@ -362,28 +361,77 @@ test('evaluate: empty object showWhen', () => {
   assert.ok(evaluate(catalogue, {}).has('q1'));
 });
 
-test('evaluate: showWhen with $and true but another key false', () => {
+test('evaluate: a key beside $and is ANDed with it, in either order', () => {
+  const and = [{ q1: { equals: 'Yes' } }];
   const catalogue = [
     q('q1'),
     q('q2'),
-    q('q3', { $and: [{ q1: { equals: 'Yes' } }], q2: { equals: 'Yes' } }),
+    q('after', { $and: and, q2: { equals: 'Yes' } }),
+    q('before', { q2: { equals: 'Yes' }, $and: and }),
   ];
-  // If $and is present, the code returns its result IMMEDIATELY.
-  // This means q2: { equals: 'Yes' } is IGNORED if $and is present.
-  // This is a bug or intended behavior?
-  // Line 83: if ('$and' in cond) return ...
-  assert.ok(evaluate(catalogue, { q1: ans('Yes'), q2: ans('No') }).has('q3'));
+  for (const id of ['after', 'before']) {
+    const shown = (/** @type {string} */ q1, /** @type {string} */ q2) =>
+      evaluate(catalogue, { q1: ans(q1), q2: ans(q2) }).has(id);
+    assert.equal(shown('Yes', 'Yes'), true, id);
+    assert.equal(shown('Yes', 'No'), false, id);
+    assert.equal(shown('No', 'Yes'), false, id);
+  }
 });
 
-test('evaluate: showWhen with $or false but another key true', () => {
+test('evaluate: a key beside $or is ANDed with it, in either order', () => {
+  const or = [{ q1: { equals: 'Yes' } }, { q2: { equals: 'Yes' } }];
   const catalogue = [
     q('q1'),
     q('q2'),
-    q('q3', { $or: [{ q1: { equals: 'Yes' } }], q2: { equals: 'Yes' } }),
+    q('q3'),
+    q('after', { $or: or, q3: { equals: 'Yes' } }),
+    q('before', { q3: { equals: 'Yes' }, $or: or }),
   ];
-  // Line 86: if ('$or' in cond) return ...
-  // Since $or is true, it returns true and ignores q2.
-  assert.ok(evaluate(catalogue, { q1: ans('Yes'), q2: ans('No') }).has('q3'));
+  for (const id of ['after', 'before']) {
+    const shown = (
+      /** @type {string} */ q1,
+      /** @type {string} */ q2,
+      /** @type {string} */ q3
+    ) => evaluate(catalogue, { q1: ans(q1), q2: ans(q2), q3: ans(q3) }).has(id);
+    assert.equal(shown('Yes', 'No', 'Yes'), true, id);
+    assert.equal(shown('No', 'Yes', 'Yes'), true, id);
+    assert.equal(shown('Yes', 'Yes', 'No'), false, id);
+    assert.equal(shown('No', 'No', 'Yes'), false, id);
+  }
+});
+
+test('evaluate: $and and $or in one node must both hold', () => {
+  const catalogue = [
+    q('q1'),
+    q('q2'),
+    q('q3', {
+      $and: [{ q1: { equals: 'Yes' } }],
+      $or: [{ q2: { equals: 'Yes' } }, { q2: { equals: 'NA' } }],
+    }),
+  ];
+  const shown = (/** @type {string} */ q1, /** @type {string} */ q2) =>
+    evaluate(catalogue, { q1: ans(q1), q2: ans(q2) }).has('q3');
+  assert.equal(shown('Yes', 'NA'), true);
+  assert.equal(shown('Yes', 'No'), false);
+  assert.equal(shown('No', 'Yes'), false);
+});
+
+test('evaluate: keys beside a combinator nested inside another are ANDed too', () => {
+  const catalogue = [
+    q('q1'),
+    q('q2'),
+    q('q3', {
+      $or: [
+        { $and: [{ q1: { equals: 'Yes' } }], q2: { equals: 'Yes' } },
+        { q1: { equals: 'NA' } },
+      ],
+    }),
+  ];
+  const shown = (/** @type {string} */ q1, /** @type {string} */ q2) =>
+    evaluate(catalogue, { q1: ans(q1), q2: ans(q2) }).has('q3');
+  assert.equal(shown('Yes', 'Yes'), true);
+  assert.equal(shown('Yes', 'No'), false);
+  assert.equal(shown('NA', 'No'), true);
 });
 
 test('detectCycles: showWhenReferences with undefined', () => {

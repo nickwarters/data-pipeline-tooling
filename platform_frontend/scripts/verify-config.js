@@ -372,11 +372,6 @@ function checkCaptureShowWhen(slug, file, group) {
         );
       }
     }
-    for (const siblings of ignoredSiblingKeys(field?.showWhen)) {
-      fail(
-        `Issue Capture Field "${field.key}" has a showWhen node holding ${siblings} together — the evaluator stops at the first of \`$and\`/\`$or\` and ignores everything beside it`
-      );
-    }
   }
 
   // A person reaches the evaluator as their display name and nothing else, so
@@ -507,14 +502,6 @@ function checkQuestions(slug, file, config) {
     }
   }
 
-  for (const question of questions) {
-    for (const keys of ignoredSiblingKeys(question?.showWhen)) {
-      fail(
-        `question "${question.id}" has a showWhen node holding ${keys} together — the evaluator stops at the first of \`$and\`/\`$or\` and ignores everything beside it`
-      );
-    }
-  }
-
   if (detectCycles(questions)) {
     fail('its showWhen graph contains a cycle');
   }
@@ -559,10 +546,11 @@ function showWhenValueComparisons(cond) {
  * plain object, or a `$and`/`$or` holding anything but an array. Forgetting the
  * brackets around a single-condition group is the natural slip here.
  *
- * Neither degrades gracefully. The evaluator asks `'$and' in node`, which throws
- * on a primitive, and calls `.every`/`.some` on a combinator's value, which
- * throws on anything but an array — so a slip in this shape is a crash on the
- * Case Review page, not a condition that merely misbehaves.
+ * Neither degrades gracefully. The evaluator walks a node's entries, which
+ * throws on null or a string and reads a number or `true` as an empty condition
+ * that always holds, and it calls `.every`/`.some` on a combinator's value,
+ * which throws on anything but an array — so a slip in this shape is a crash on
+ * the Case Review page, or a Question shown to everyone.
  *
  * A falsy `showWhen` is not a malformed condition: the evaluator treats an
  * absent one as "always applicable" and never looks inside it. Inside a
@@ -639,36 +627,6 @@ function describeNode(node) {
   if (Array.isArray(node)) return 'an array';
   if (node === null) return 'null';
   return `the ${typeof node} ${JSON.stringify(node) ?? String(node)}`;
-}
-
-/**
- * Every showWhen node that pairs a combinator with something else, as a
- * human-readable key list.
- *
- * The applicability evaluator tests for `$and`, then `$or`, and returns from
- * whichever it finds first — so a leaf key beside a combinator, or `$and` and
- * `$or` as siblings, silently does nothing at runtime. Authoring one reads as a
- * conjunction and behaves as if half of it were absent, which is exactly the
- * kind of quiet wrongness worth failing a gate on.
- *
- * @param {Record<string, unknown> | undefined} cond
- * @returns {string[]}
- */
-function ignoredSiblingKeys(cond) {
-  if (!cond || typeof cond !== 'object') return [];
-  const keys = Object.keys(cond);
-  const offenders =
-    keys.length > 1 && keys.some((key) => key === '$and' || key === '$or')
-      ? [keys.map((key) => `\`${key}\``).join(' and ')]
-      : [];
-  for (const key of ['$and', '$or']) {
-    for (const child of /** @type {Record<string, unknown>[]} */ (
-      cond[key] ?? []
-    )) {
-      offenders.push(...ignoredSiblingKeys(child));
-    }
-  }
-  return offenders;
 }
 
 /**

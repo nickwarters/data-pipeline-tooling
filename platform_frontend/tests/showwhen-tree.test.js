@@ -65,6 +65,50 @@ test('parseNode: $or group', () => {
   assert.equal(t.op, 'or');
 });
 
+test('parseNode: keys beside a combinator are kept, in authored order', () => {
+  const t = parseNode({
+    $or: [{ q1: { equals: 'A' } }, { q2: { equals: 'B' } }],
+    q3: { answered: true },
+  });
+  assert.deepEqual(t, {
+    type: 'group',
+    op: 'and',
+    children: [
+      {
+        type: 'group',
+        op: 'or',
+        children: [
+          parseNode({ q1: { equals: 'A' } }),
+          parseNode({ q2: { equals: 'B' } }),
+        ],
+      },
+      { type: 'leaf', qId: 'q3', op: 'answered', value: true },
+    ],
+  });
+});
+
+test('parse → serialise: a combinator beside other keys becomes an explicit $and', () => {
+  const or = [{ q1: { equals: 'A' } }, { q2: { equals: 'B' } }];
+  assert.deepEqual(
+    serializeTree(parseShowWhen({ $or: or, q3: { equals: 'C' } })),
+    { $and: [{ $or: or }, { q3: { equals: 'C' } }] }
+  );
+  assert.deepEqual(
+    serializeTree(
+      parseShowWhen({
+        $and: [{ q3: { equals: 'C' } }, { q4: { equals: 'D' } }],
+        $or: or,
+      })
+    ),
+    {
+      $and: [
+        { $and: [{ q3: { equals: 'C' } }, { q4: { equals: 'D' } }] },
+        { $or: or },
+      ],
+    }
+  );
+});
+
 test('parseNode: empty object → empty AND group', () => {
   assert.deepEqual(parseNode({}), { type: 'group', op: 'and', children: [] });
 });

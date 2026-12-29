@@ -339,7 +339,8 @@ for case in cases_modified_yesterday:           # filter on completedAt
    for **denominators** ("of the Cases where `q-rootcause` was applicable, what %
    failed?"). To compute applicability, evaluate `showWhen` against the Case's
    answers, mirroring `src/evaluators/applicability-evaluator.js`
-   (`equals` / `in` / `answered`, combined with `$and` / `$or`).
+   (`equals` / `in` / `answered`, combined with `$and` / `$or`). Every key of a
+   condition object must hold, so a question id beside a `$or` is ANDed with it.
 
 4. **Deprecated questions.** A date-range report will hit Cases answered against
    questions later marked `deprecated: true`. They still carry real answers; decide

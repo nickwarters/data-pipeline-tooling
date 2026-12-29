@@ -79,6 +79,10 @@ export function detectCycles(catalogue) {
 /**
  * Evaluate one `showWhen` condition against a map of values.
  *
+ * Every key of a node must hold: a question id, `$and` and `$or` alike are
+ * ANDed with whatever sits beside them, in any order. Only the elements inside
+ * an `$or` array are alternatives.
+ *
  * The map is typed to the one property a condition can read — a value — rather
  * than to `Answer`, because Issue Capture Field visibility is evaluated over
  * the same vocabulary against a Case's captured values. One operator set, two
@@ -89,21 +93,19 @@ export function detectCycles(catalogue) {
  * @returns {boolean}
  */
 export function evalCondition(cond, answers) {
-  if ('$and' in cond) {
-    return /** @type {Record<string, unknown>[]} */ (cond['$and']).every((c) =>
-      evalCondition(c, answers)
-    );
-  }
-  if ('$or' in cond) {
-    return /** @type {Record<string, unknown>[]} */ (cond['$or']).some((c) =>
-      evalCondition(c, answers)
-    );
-  }
-  for (const [qId, op] of Object.entries(cond)) {
-    if (!evalOp(/** @type {Record<string, unknown>} */ (op), answers[qId]))
-      return false;
-  }
-  return true;
+  return Object.entries(cond).every(([key, value]) => {
+    if (key === '$and') {
+      return /** @type {Record<string, unknown>[]} */ (value).every((c) =>
+        evalCondition(c, answers)
+      );
+    }
+    if (key === '$or') {
+      return /** @type {Record<string, unknown>[]} */ (value).some((c) =>
+        evalCondition(c, answers)
+      );
+    }
+    return evalOp(/** @type {Record<string, unknown>} */ (value), answers[key]);
+  });
 }
 
 /**
@@ -129,14 +131,9 @@ function evalOp(op, answer) {
 /**
  * Every Question Definition id a showWhen condition references.
  *
- * Walks every key of every node rather than stopping at the first `$and`/`$or`
- * it finds, so no reference is missed whatever shape a condition is authored in
- * — which is what asking "does every reference resolve?" needs.
- *
- * `evalCondition` above does stop at the first combinator, so a node holding a
- * combinator alongside any sibling key is not evaluated the way it reads. That
- * shape is invalid configuration rather than something this function makes work:
- * it is rejected before it ships, not evaluated differently here.
+ * Walks every key of every node, as `evalCondition` does, so no reference is
+ * missed whatever shape a condition is authored in — which is what asking "does
+ * every reference resolve?" needs.
  *
  * @param {Record<string, unknown>|undefined} cond
  * @returns {Set<string>}

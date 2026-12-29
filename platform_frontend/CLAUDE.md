@@ -217,9 +217,9 @@ the include roots and suffixes it scanned for the deploy to assert against. On t
 then **evaluates the configuration in Node** (`scripts/verify-config.js`): every
 Case Type module is imported and its config checked (a `computeOutcome`
 function, an explicit `listName`, no duplicate Question Definition ids, no
-dangling or cyclic `showWhen` reference, no `showWhen` node whose siblings the
-evaluator would silently ignore, no unknown `sections` key, no empty
-`remediationStatuses` list and none omitting `complete`); every
+dangling or cyclic `showWhen` reference, no malformed `showWhen` node, no
+unknown `sections` key, no empty `remediationStatuses` list and none omitting
+`complete`); every
 `case-types/banks/*.txt` artifact is parsed and shape-checked, and every registry
 `bank` thunk must name one that exists; and the route table is checked for
 malformed or duplicated hash patterns. On the same clean graph it then reads the

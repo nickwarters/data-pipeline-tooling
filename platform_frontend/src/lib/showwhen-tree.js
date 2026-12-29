@@ -4,12 +4,13 @@
  *
  * The on-disk schema (see applicability-evaluator.js) is JSON: leaves shaped
  * like `{qId: {equals|in|answered:...}}`, with optional `$and`/`$or` groups
- * and an implicit-AND shorthand when a node is a flat object. This module
+ * and an implicit AND across a node's keys, combinators included. This module
  * lifts that into a uniform `{type: 'group'|'leaf'}` tree that the editor UI
  * can mutate directly, then serialises back to the canonical JSON shape.
  *
  * The shorthand is preserved on serialise: an AND group whose children are
- * all leaves with distinct qIds collapses to a flat object.
+ * all leaves with distinct qIds collapses to a flat object. A combinator
+ * authored beside other keys is serialised as the equivalent explicit `$and`.
  */
 
 /**
@@ -36,20 +37,28 @@ export function parseShowWhen(cond) {
  * @returns {TreeNode}
  */
 export function parseNode(cond) {
-  if (cond && '$and' in cond) {
-    const arr = /** @type {Record<string, unknown>[]} */ (cond['$and']);
-    return { type: 'group', op: 'and', children: arr.map(parseNode) };
-  }
-  if (cond && '$or' in cond) {
-    const arr = /** @type {Record<string, unknown>[]} */ (cond['$or']);
-    return { type: 'group', op: 'or', children: arr.map(parseNode) };
-  }
-  const keys = Object.keys(cond || {});
-  if (keys.length === 0) return { type: 'group', op: 'and', children: [] };
-  const leaves = keys.map((qId) =>
-    leafFromOp(qId, /** @type {any} */ (cond[qId]))
+  const parts = Object.entries(cond || {}).map(([key, value]) =>
+    key === '$and' || key === '$or'
+      ? groupFromCombinator(key, /** @type {any} */ (value))
+      : leafFromOp(key, /** @type {any} */ (value))
   );
-  return { type: 'group', op: 'and', children: leaves };
+  // A combinator on its own is that group. Anything else is the implicit AND
+  // the evaluator applies across a node's keys.
+  if (parts.length === 1 && parts[0].type === 'group') return parts[0];
+  return { type: 'group', op: 'and', children: parts };
+}
+
+/**
+ * @param {'$and'|'$or'} key
+ * @param {Record<string, unknown>[]} conditions
+ * @returns {GroupNode}
+ */
+function groupFromCombinator(key, conditions) {
+  return {
+    type: 'group',
+    op: key === '$and' ? 'and' : 'or',
+    children: conditions.map(parseNode),
+  };
 }
 
 /**
