@@ -795,6 +795,11 @@ leaf name a path-addressed pipeline records under. `--subject` narrows to
 labels carrying a `subject/` prefix (legacy subject-qualified runs); path-addressed
 runs use bare leaf names, so filter those with `--pipeline`.
 
+The cost follows the number of pipelines, not the length of their history. The
+exception is the first command to open a registry written before the latest-run
+index existed: it builds that index, reading the whole table under the write
+lock ([run-log-format.md](run-log-format.md#registry-ingest--incremental-high-water-mark)).
+
 ```console
 $ python -m cli status --base-dir /data
 2026-06-10T09:39:30.627378+00:00  ingest  ok  rows_out=5  [run 5f8ff8c7]

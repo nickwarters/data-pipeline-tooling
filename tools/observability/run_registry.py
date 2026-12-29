@@ -61,31 +61,20 @@ _CREATE_RUN_RECORDS = create_table_sql(
 )
 _INSERT_RUN_RECORD = insert_sql(_TABLE, RUN_RECORD_COLUMNS, or_ignore=True)
 
-# "Latest run of each pipeline" walks this backwards instead of scanning the
-# whole table once per run (``latest_run_per_pipeline``, ``cli status``).
-_CREATE_LATEST_RUN_INDEX = """
-    CREATE INDEX IF NOT EXISTS run_records_by_pipeline_time
-    ON run_records (step, pipeline, timestamp)
-"""
-
-# The clause ``latest_run_per_pipeline`` selects with. It is a constant so the
-# index test can plan this exact text rather than a copy that could drift from
-# it while the method is rewritten into a shape the index cannot serve.
-_LATEST_RUN_PER_PIPELINE = """
-    WHERE step = 'run' AND rowid = (
-        SELECT rowid FROM run_records inner_r
-        WHERE inner_r.step = 'run'
-          AND inner_r.pipeline = run_records.pipeline
-        ORDER BY timestamp DESC, rowid DESC LIMIT 1
-    )
-    ORDER BY pipeline
-"""
-
 _CREATE_INGEST_PROGRESS = """
     CREATE TABLE IF NOT EXISTS ingest_progress (
         log_path    TEXT PRIMARY KEY,
         byte_offset INTEGER NOT NULL
     )
+"""
+
+# Serves the "latest run" reads behind ``cli status``. Partial on purpose: one
+# entry per run rather than per step keeps it small and cheap to maintain on
+# ingest. A query must spell ``step = 'run'`` as a literal for SQLite to use it.
+_CREATE_LATEST_RUN_INDEX = """
+    CREATE INDEX IF NOT EXISTS idx_run_records_latest_run
+    ON run_records (pipeline, timestamp)
+    WHERE step = 'run'
 """
 
 # The step address of a record that predates the column: derived from the
@@ -174,7 +163,6 @@ class RunRegistry:
         and a file that still has rows awaiting an address gets them.
         """
         con.execute(_CREATE_RUN_RECORDS)
-        con.execute(_CREATE_LATEST_RUN_INDEX)
         con.execute(_CREATE_INGEST_PROGRESS)
         con.execute(_CREATE_MIGRATIONS)
         added = ensure_columns(con, _TABLE, RUN_RECORD_COLUMNS)
@@ -186,6 +174,9 @@ class RunRegistry:
                 con.execute(_BACKFILL_STEP_ADDRESS)
             _mark_migration_applied(con, _STEP_ADDRESS_BACKFILL)
             con.commit()
+        # Needs no ledger row: it is one atomic statement, and the index being
+        # there is the record that it was built.
+        con.execute(_CREATE_LATEST_RUN_INDEX)
 
     def ingest(self, log_path: str | os.PathLike[str]) -> int:
         """Load a RunLog JSONL file into the store; return the count of new records.
@@ -503,15 +494,48 @@ class RunRegistry:
             (),
         )
 
+    def latest_run(self, pipeline: str) -> dict | None:
+        """The most recent run summary of one pipeline, or ``None`` if it never ran."""
+        rows = self._select(
+            "WHERE step = 'run' AND pipeline = ? "
+            "ORDER BY timestamp DESC, rowid DESC LIMIT 1",
+            (pipeline,),
+        )
+        return rows[0] if rows else None
+
     def latest_run_per_pipeline(self) -> list[dict]:
         """The most recent run summary for each pipeline — one row per pipeline.
 
         "Latest" is by emit ``timestamp`` (``rowid`` breaks an exact tie), so the
         answer to "did last night's run for pipeline X succeed?" is a single row
         per X.
+
+        The recursive step hops from one pipeline name to the next through the
+        index, and each name then seeks its own latest run. The cost follows the
+        number of pipelines, not the length of their history: over a share, every
+        page of history read is a round trip, and a slow read holds off writers.
         """
         return self._select(
-            _LATEST_RUN_PER_PIPELINE,
+            """
+            WHERE rowid IN (
+                WITH RECURSIVE names(pipeline) AS (
+                    SELECT MIN(pipeline) FROM run_records WHERE step = 'run'
+                    UNION ALL
+                    SELECT (
+                        SELECT MIN(pipeline) FROM run_records
+                        WHERE step = 'run' AND pipeline > names.pipeline
+                    )
+                    FROM names WHERE names.pipeline IS NOT NULL
+                )
+                SELECT (
+                    SELECT rowid FROM run_records
+                    WHERE step = 'run' AND pipeline = names.pipeline
+                    ORDER BY timestamp DESC, rowid DESC LIMIT 1
+                )
+                FROM names
+            )
+            ORDER BY pipeline
+            """,
             (),
         )
 

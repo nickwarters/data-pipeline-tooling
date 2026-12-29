@@ -19,8 +19,9 @@ from framework.io.writers import SqliteTruncateReloadWriter
 from framework.run import RunAddress
 from framework.run.builder import Pipeline
 from framework.run.run_context import RunContext
+from tools.observability import run_registry
 from tools.observability.run_log import RunLog
-from tools.observability.run_registry import _LATEST_RUN_PER_PIPELINE, RunRegistry
+from tools.observability.run_registry import RunRegistry
 
 
 class RecordingReader:
@@ -147,34 +148,84 @@ def test_latest_run_per_pipeline_returns_the_most_recent_summary_each(tmp_path):
     assert latest == {"alpha": alpha_latest, "beta": beta_only}
 
 
-def test_latest_run_per_pipeline_seeks_an_index_rather_than_scanning(tmp_path):
-    # Without it the correlated lookup rescans every record once per run
-    # summary, and ``cli status`` grows quadratically with history.
-    # It plans the method's own clause, so rewriting that query into a shape
-    # the index cannot serve fails here rather than going quiet.
+def test_latest_run_breaks_an_exact_tie_by_the_later_record(tmp_path):
+    log_path = tmp_path / "runs.log"
+    at = "2026-06-23T09:00:00+00:00"
+    _write_records(
+        log_path,
+        [
+            _record("older", "alpha", "run", "ok", "2026-06-22T09:00:00+00:00"),
+            _record("tied-first", "alpha", "run", "ok", at),
+            _record("tied-last", "alpha", "run", "error", at),
+            _record("unfinished", "alpha", "read", "ok", "2026-06-24T09:00:00+00:00"),
+        ],
+    )
     registry = RunRegistry(tmp_path / "registry.db")
-    registry.query_runs()  # opening the file creates the table and its index
-    con = sqlite3.connect(tmp_path / "registry.db")
-    plan = [
-        str(row[-1])
-        for row in con.execute(
-            f"EXPLAIN QUERY PLAN SELECT * FROM run_records {_LATEST_RUN_PER_PIPELINE}"
-        )
-    ]
-    con.close()
+    registry.ingest(log_path)
 
-    # The outer walk over the summaries, and the correlated "latest of this
-    # pipeline" lookup inside it, each seek the index.
-    def seeks_index(table: str) -> bool:
-        return any(
-            s.startswith("SEARCH")
-            and f" {table} " in s
-            and "run_records_by_pipeline_time" in s
-            for s in plan
-        )
+    (each,) = registry.latest_run_per_pipeline()
+    assert each["pipeline_run_id"] == "tied-last"
+    assert registry.latest_run("alpha") == each
 
-    assert seeks_index("run_records"), plan
-    assert seeks_index("inner_r"), plan
+
+def test_latest_run_of_a_pipeline_that_never_ran_is_none(tmp_path):
+    registry = RunRegistry(tmp_path / "registry.db")
+
+    assert registry.latest_run("alpha") is None
+    assert registry.latest_run_per_pipeline() == []
+
+
+def _counting_connect(ops):
+    """A ``connect`` whose connections tally the SQLite instructions they run."""
+
+    def connect(db_path, busy_timeout_ms=5000):
+        con = real_connect(db_path, busy_timeout_ms)
+        con.set_progress_handler(lambda: ops.append(1), 1)
+        return con
+
+    real_connect = run_registry.connect
+    return connect
+
+
+@pytest.mark.parametrize("existing", [False, True], ids=["new file", "existing file"])
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda registry: registry.latest_run_per_pipeline(),
+        lambda registry: registry.latest_run("alpha"),
+    ],
+    ids=["every pipeline", "one pipeline"],
+)
+def test_latest_run_costs_the_same_however_long_the_history(
+    tmp_path, monkeypatch, read, existing
+):
+    # ``cli status`` used to reread the whole history once per run, so it took
+    # minutes on a long-lived registry and locked out every writer meanwhile.
+    def work(runs):
+        log_path = tmp_path / f"{runs}.log"
+        _write_records(
+            log_path,
+            [
+                _record(f"{name}{i}", name, step, "ok", f"2026-06-23T{i:06d}")
+                for i in range(runs)
+                for name in ("alpha", "beta")
+                for step in ("read", "run")
+            ],
+        )
+        db_path = tmp_path / f"{runs}.db"
+        RunRegistry(db_path).ingest(log_path)
+        if existing:
+            # A registry already on the share has to gain the index too.
+            with sqlite3.connect(db_path) as con:
+                con.execute("DROP INDEX idx_run_records_latest_run")
+            RunRegistry(db_path).query_runs(pipeline="none")
+        ops = []
+        with monkeypatch.context() as patch:
+            patch.setattr(run_registry, "connect", _counting_connect(ops))
+            assert read(RunRegistry(db_path))
+        return len(ops)
+
+    assert work(runs=400) < work(runs=20) * 1.5
 
 
 def _run_failing_pipeline(log_path, name="cases"):
