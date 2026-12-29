@@ -542,8 +542,8 @@ def _status(args: argparse.Namespace) -> int:
         return 1
     if args.pipeline is not None:
         # One named pipeline: its most recent run summary.
-        summaries = registry.query_runs(pipeline=args.pipeline)
-        latest = summaries[-1:] if summaries else []
+        record = registry.latest_run(args.pipeline)
+        latest = [record] if record else []
     else:
         latest = registry.latest_run_per_pipeline()
         if args.subject is not None:
