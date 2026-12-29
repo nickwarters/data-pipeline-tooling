@@ -5,6 +5,8 @@ import {
   buildActionsInProgressTransition,
   buildCompletedTransition,
   buildFinalCompleteTransition,
+  buildReopenTransition,
+  buildUnassignTransition,
   buildVoidTransition,
 } from '../src/evaluators/case-transitions.js';
 import { CASE_STATUS } from '../src/lib/case-statuses.js';
@@ -12,6 +14,7 @@ import { addWorkingDays } from '../src/lib/add-working-days.js';
 import {
   ENGLAND_WALES_HOLIDAYS,
   REMEDIATION_SLA_WORKING_DAYS,
+  REVIEW_SLA_WORKING_DAYS,
 } from '../src/config/working-days.js';
 
 // Capability: the PATCH fields each lifecycle transition writes.
@@ -317,4 +320,89 @@ test('Case transitions: final close does not re-snapshot the reportable outcome'
   assert.equal(typeof fields.completedAt, 'string');
   assert.equal(Object.hasOwn(fields, 'reportableAt'), false);
   assert.equal(Object.hasOwn(fields, 'outcomeAtCompletion'), false);
+});
+
+test('un-assign returns the Case to the pot with no Reviewer, clock or hold, and keeps its Answers', () => {
+  const fields = buildUnassignTransition();
+
+  assert.deepEqual(fields, {
+    status: CASE_STATUS.TO_ALLOCATE,
+    assignedReviewer: '',
+    assignedReviewerManager: null,
+    dueDate: null,
+    onHold: false,
+    placedOnHoldAt: null,
+  });
+  assert.equal('answers' in fields, false);
+});
+
+function reopened() {
+  return buildReopenTransition({
+    reviewSlaWorkingDays: 3,
+    now: () => new Date('2026-10-05T12:00:00Z'),
+  });
+}
+
+test('reopen returns the Case to In-progress with every completion stamp cleared', () => {
+  const fields = reopened();
+
+  assert.equal(fields.status, CASE_STATUS.IN_PROGRESS);
+  for (const stamp of [
+    'reportableAt',
+    'completedAt',
+    'outcomeAtCompletion',
+    'hadRemediation',
+    'effectiveOutcome',
+    'effectiveHadRemediation',
+    'outcomeOverridden',
+    'amendedOutcome',
+    'remediationDueDate',
+  ]) {
+    assert.equal(
+      /** @type {Record<string, unknown>} */ (fields)[stamp],
+      null,
+      stamp
+    );
+  }
+});
+
+test('reopen leaves the Reviewer, Answers, Question Bank version and conversation alone', () => {
+  const fields = reopened();
+
+  for (const kept of [
+    'assignedReviewer',
+    'assignedAt',
+    'answers',
+    'conversation',
+    'questionBankVersion',
+    'responsibleParty',
+  ]) {
+    assert.equal(Object.hasOwn(fields, kept), false, kept);
+  }
+});
+
+test('reopen restarts the Due Date from the review SLA and stops waiting on the Responsible Party', () => {
+  const fields = reopened();
+
+  assert.equal(
+    fields.dueDate,
+    addWorkingDays('2026-10-05T12:00:00Z', 3, ENGLAND_WALES_HOLIDAYS)
+  );
+  assert.equal(fields.awaitingResponsibleParty, false);
+  assert.equal(fields.awaitingSince, null);
+});
+
+test('reopen uses the framework review SLA when the Case Type declares none', () => {
+  const fields = buildReopenTransition({
+    now: () => new Date('2026-10-05T12:00:00Z'),
+  });
+
+  assert.equal(
+    fields.dueDate,
+    addWorkingDays(
+      '2026-10-05T12:00:00Z',
+      REVIEW_SLA_WORKING_DAYS,
+      ENGLAND_WALES_HOLIDAYS
+    )
+  );
 });

@@ -9,8 +9,8 @@ Before doing any non-trivial work in this repo, read:
 1. **[CONTEXT.md](./CONTEXT.md)** — domain language. Use these terms exactly when discussing or coding (`Case Type`, `Question Definition`, `Applicable Question`, `Answer`, `Remediation Action`, `Reviewer`, `Responsible Party`, `Case Type Owner`, `Conversation`, `Outcome`).
 2. **[docs/guide/add-a-page.md](./docs/guide/add-a-page.md)** — the one-page
    authoring path: state → `h()`/`svg()`, actions, effects, route entry, and tests.
-3. **[docs/adr/](./docs/adr/)** — 55 architecture decisions, numbered
-   (`0001`–`0055`). Read the status before relying on an older decision, and do
+3. **[docs/adr/](./docs/adr/)** — 58 architecture decisions, numbered
+   (`0001`–`0058`). Read the status before relying on an older decision, and do
    not deviate from an accepted ADR without surfacing the deviation explicitly.
 
 ## Project overview
@@ -113,7 +113,7 @@ Vanilla JavaScript, HTML, and CSS framework for a Case Review Platform frontend 
   mechanics — dispatch, reducer, view, and how `render()` commits.
 - **Case Type config as JS modules; Question Bank content as SharePoint-hosted text artifacts.** One module per Case Type under `case-types/{slug}.js`, declared in `case-types/entries.js` — which `APP_CONFIG.caseTypes` names — and lazy-loaded via the live registry in `case-types/manifest.js`. Every Case Type is reached through a thunk, deliberately and unlike the Sections and pages beside it in the config: `slug` and `displayName` have to be readable without evaluating a Case Type module, because the boot-critical synchronous permissions config composes three SharePoint group names from the display name. Question Bank content (Question Definitions, labels, and Outcome vocabulary) lives in `case-types/banks/{slug}.txt`, stored in the SharePoint Style Library and loaded through `case-types/load-bank.js` as part of the Case Type config. There is no shared Question Definitions list and no planned runtime join to one. `HttpSharePointClient`/`MockSharePointClient` expose `getBankVersion`/`getVersionedExport` for ADR-0021's immutable, point-in-time exports on reportable Cases. **Both read the same files**: the bank and each published version are `.txt` artifacts in `case-types/banks/`, named by `src/lib/bank-artifacts.js` and resolved relative to the module that reads them — so a deploy reads its own artifacts and there is no second per-environment path to declare. **The bank declares its own version**: `version` in `{slug}.txt` is the identifier the reportable milestone stamps onto a Case, read verbatim and never recomputed, and the bank's `history` is the ordered timeline of every version it has been published as; both are hand-maintained and `scripts/verify-config.js` holds them to the files on disk (declared version published and content-matching, history complete in both directions). The mock reads those artifacts itself rather than being seeded with copies, so the dev loop and a deploy cannot disagree about what a version contains; a test may still hand it explicit versions, which win over the files. Two fixture Cases are stamped against older versions and open against the questions they were reviewed with, one of which no longer exists in the live bank. Editing a bank means publishing the new version — declare an identifier and save the copy by hand, or let `node scripts/publish-bank.js` mint one; the gate fails if the bank's content has moved past the version it declares, because a Case completed against it would freeze on the published content rather than what was reviewed.
 - **JSDoc + `tsc --checkJs` for types**. No `.ts` files; the deployed JS is the source JS. `npm run check` runs `tsc --noEmit --checkJs --allowJs`.
-- **Per-Case-Type `showWhen` graph + `outcome` function**. Applicability is data (declarative `showWhen`); outcome is code (exported function). Same module, one place to look.
+- **Per-Case-Type `showWhen` graph + `outcome` function**. Applicability is data (declarative `showWhen`); outcome is code (exported function). Same module, one place to look. A Case Type may also declare `selectQuestions(questions, details)`, which narrows its bank per Case by that Case's own attributes before `showWhen` runs (ADR-0056). It is code, applied once by `CaseLoader`; Answers to the questions it drops are dropped on load.
 - **Case storage: everything on the Case row**. `Answers` and `Conversation` as JSON blobs on a per-Case-Type SharePoint list row. Notes as plain text. Field-level PATCH only.
 - **Auto-save: 1500ms debounce + ETag concurrency**. A single `SaveQueue`
   primitive owns writes; views never call `fetch` directly.
@@ -375,6 +375,10 @@ src/
     local-calendar.js           # THE crossing between an instant and a browser-local calendar
                                 #   date: toLocalDateKey/startOfLocalDay plus date-key arithmetic
     navigate.js                 # navigateTo/redirectTo: the only writers of location.hash (#519)
+    page-title.js               # THE writer of document.title ("<parts> — CORA"); every route
+                                #   mount sets it from the plugin's title/nav label, and the Case
+                                #   page retitles with Reference · Case Type once loaded, which is
+                                #   the text Edge pastes for a copied link
     people-search.js            # debounced, mount-lifetime-checked directory search shared by every
                                 #   people picker; reports every outcome (idle/loading/success/error)
                                 #   through one callback, and owns the PeopleSearchState shape
@@ -388,6 +392,9 @@ src/
                                 #   over the top. Derived, never restated — the constant that used to
                                 #   hold it silently won over the plugins for all ten Sections
     showwhen-tree.js            # generic showWhen tree parse/serialise/mutate (was question-bank/)
+    storable-text.js            # toStorableText: removes the invisible control characters SharePoint
+                                #   refuses to store (pasted from Word, Outlook or AI tools) before a
+                                #   write, turning soft line breaks into newlines
     void-reasons.js             # VOID_REASONS: the framework-owned Void Reason vocabulary a
                                 #   Case Type may narrow but not extend
 
@@ -411,7 +418,7 @@ src/
                                   #   status line; nothing else is ever selectable
       cora-group-progress.js      # pure per-Question-Group progress strip
       cora-grouped-bar-chart.js   # pure grouped SVG chart with keyed accessible bars
-      cora-status-banner.js       # the save-status surface (saving/reconnecting/conflict),
+      cora-status-banner.js       # the save-status surface (saving/reconnecting/failed/conflict),
                                   #   rendered in the Case Review page chrome
       cora-toast.js
     sections/                   # domain-feature units: take config, wire base components together
@@ -470,6 +477,25 @@ src/
       amend-outcome-view.js    # CASE-6 pure ADR-0026 Amend Outcome form and record view
     cora-case-search.js           # store-driven #/search slice: URL-held filters, one bounded
                                   #   cross-Case-Type lookup, standard Case columns
+    cora-case-support.js          # store-driven #/case-support slice, Maintainers only: find any
+                                  #   Case by reference, show its facts and Support Log, and start
+                                  #   the support actions built so far
+    case-support/
+      reassign.js                 # the Reassign action: candidates from the Case Type's reviewer
+                                  #   group, the pure form view, and the logged, If-Match guarded write
+      unassign.js                 # the Un-assign action: In-progress only, the pure form view, and the
+                                  #   logged write that returns the Case to To-allocate
+      reopen.js                   # the Reopen action: Completed only, the preview of what it does to
+                                  #   this Case, and the logged write that returns it to In-progress,
+                                  #   the Support Log keeping the completion stamps it clears
+      form-parts.js               # the reason field and submit/cancel footer every action form shares
+    cora-access.js                # store-driven #/access slice, Maintainers only: find a person,
+                                  #   show the internal roles they hold, give or remove one with a
+                                  #   reason, and read who holds each role and the Access Log
+    access/
+      access-views.js             # the pure views: shared-roles warning, picker, held roles, who
+                                  #   holds each role, and the Access Log
+      change-form.js              # the give/remove form: its state, validity and pure view
     cora-dashboard.js             # store-driven dashboard slice + descriptor-selected panels (GRID-3/4)
     cora-my-stats.js               # store-driven Reviewer Report Feed load, browser-calendar range state and controls,
                                    #   the clamped typed live-tail read, and one derivation feeding the chart,
@@ -571,6 +597,11 @@ src/
 
   services/                     # non-UI modules: data, state, auth
     abortable-client.js           # binds a mount-lifetime AbortSignal to a client's Case reads; writes untouched (#545)
+    access-roles.js               # THE definition of the internal roles Access can give: which groups
+                                  #   make each one, which are shared with another role, what a grant
+                                  #   adds and a revoke removes, and the role-language copy
+    access-change.js              # THE Access Log write order: check the groups can be changed, log
+                                  #   the change, apply each group, then log how far it got if one failed
     account-name.js
     across-sources.js             # multi-list fan-out: one scoped request per Case source, merged (ADR-0022)
     case-search.js                # the bounded cross-list Case lookup: one over-fetched window per
@@ -583,6 +614,13 @@ src/
     assignment-stamp.js           # the write-path rule pairing assignedAt with assignedReviewer, so
                                   #   no caller can set a Reviewer without stamping when (#633)
     create-sharepoint-client.js
+    reviewer-manager.js           # a Reviewer's current manager for an assignment write, shared by
+                                  #   the allocation claim and Case Support's Reassign
+    responsible-party-manager.js  # the write-path rule pairing responsibleParty with that person's
+                                  #   manager, applied by both clients, so picking a Responsible Party
+                                  #   also records who manages them
+    support-action.js             # THE Support Log write order: log the action, change the Case,
+                                  #   then log not-applied if that change failed
     http-sharepoint-client.js
     journey-cases-fetcher.js
     live-tail-fetcher.js          # the clamped read of the days the Report Feed cannot cover yet
@@ -590,6 +628,10 @@ src/
     mock-sharepoint-client.js
     permissions.js
     report-feed-loader.js         # document-library Report Feed read; ?mock=1 selects the canonical dev fixture
+    save-failure.js               # THE vocabulary of why a Case write did not land: classifies a
+                                  #   failed write (connection, refused value, unknown person,
+                                  #   permission, gone), says which are worth retrying, and words
+                                  #   the message a person reads
     save-queue.js
     section-access.js
     team-cases-fetcher.js
@@ -601,7 +643,9 @@ src/
     case-transitions.js         # THE PATCH fields each lifecycle transition writes, as pure builders.
                                 #   Its own module because it needs action-centre-flags, which reaches
                                 #   section-access, which reads case-lifecycle — putting these there
-                                #   would close the cycle that module was carved out to break
+                                #   would close the cycle that module was carved out to break. Includes
+                                #   the Maintainer's Reopen, the one builder that clears the completion
+                                #   stamps instead of writing them
     amended-outcome.js
     answer-remediation.js        # leaf: what remediation an Answer carries — no applicability/failure deps (#499)
     appeal-state.js              # openAppealOf(): THE definition of "the Appeal still awaiting a
@@ -675,6 +719,10 @@ scripts/
                                 #   immutable version named by its own identity. Idempotent and
                                 #   append-only; run it after editing a bank, or a Case completed
                                 #   against it stamps a version no file answers to
+  import_bank_from_excel.py     # builds case-types/banks/{slug}.txt from one Excel sheet over the
+                                #   existing bank (unlisted questions kept as deprecated), then
+                                #   publishes it through publish-bank.js so the version and history
+                                #   advance by the one rule. Needs openpyxl from the root venv
   scaffold_case_type.py         # scaffolds a new Case Type module + bank artifact (ADR-0028)
   deploy_to_sharepoint.py       # the diff sync, plus its pre-flight verify gate, graph-derived
                                 #   leaf-first upload order and post-upload hash verification
@@ -699,7 +747,8 @@ dev/                            # local dev loop; not deployed
   styleguide.html               # rendered component/style reference
   fixtures/                     # mock data used by MockSharePointClient (?mock=1)
     cases.js
-    people.js                   # directory people backing searchPeople
+    people.js                   # directory people backing searchPeople, and the groups they hold
+    access-log.js               # Access Log entries about the fully provisioned fixture person
     personas.js                 # ?asUser= personas (default: reviewer)
     roadmap.js
 

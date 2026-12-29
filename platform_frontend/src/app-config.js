@@ -55,6 +55,8 @@ import * as journeyCasesPage from './pages/cora-journey-cases.js';
 import * as roadmapPage from './pages/roadmap.js';
 import * as myTeamPage from './pages/cora-my-team.js';
 import * as caseSearchPage from './pages/cora-case-search.js';
+import * as caseSupportPage from './pages/cora-case-support.js';
+import * as accessPage from './pages/cora-access.js';
 
 /** @typedef {import('./setup/register-routes.js').AppContext} AppContext */
 /** @typedef {import('./setup/register-routes.js').PagePlugin} PagePlugin */
@@ -195,12 +197,21 @@ export const APP_CONFIG = {
       id: 'case',
       paths: ['#/case/:caseType/:id', '#/case/:id'],
       page: caseReviewPage,
+      // Until the Case loads; the page then retitles the tab with the Case
+      // Reference and Case Type, which is what a pasted link shows.
+      title: 'Case',
     },
-    { id: 'team-cases', paths: ['#/team-cases'], page: teamCasesPage },
+    {
+      id: 'team-cases',
+      paths: ['#/team-cases'],
+      page: teamCasesPage,
+      title: 'Team Cases',
+    },
     {
       id: 'my-cases',
       paths: ['#/my-cases'],
       page: responsiblePartyPage,
+      title: 'My Cases',
       // A Responsible Party's own queue is where their day starts. Ranked
       // behind the Reviewer rule and ahead of Controls: precedence between the
       // three lives in these numbers and nowhere else, so no predicate has to
@@ -212,6 +223,7 @@ export const APP_CONFIG = {
       id: 'journey-cases',
       paths: ['#/journey-cases'],
       page: journeyCasesPage,
+      title: 'Journey Cases',
       // List-scope Journey Owner capability: only a user who owns at least one
       // Case Type as a Journey Owner may see this view. Read off the
       // capability rather than off the RESOLVED sources, which differ only
@@ -256,6 +268,22 @@ export const APP_CONFIG = {
       // Adviser has a queue, and that is the more specific answer.
       defaultFor: (caps) => caps.isControls,
       defaultForOrder: 30,
+    },
+    {
+      id: 'case-support',
+      paths: ['#/case-support', '#/case-support/:caseType/:id'],
+      page: caseSupportPage,
+      // Maintainers only, on the route as well as the link: these actions change Cases.
+      guard: (caps) => caps.isMaintainer,
+      nav: { label: 'Case Support', order: 80 },
+    },
+    {
+      id: 'access',
+      paths: ['#/access', '#/access/:account'],
+      page: accessPage,
+      // Maintainers only, on the route as well as the link: these changes decide who may open what.
+      guard: (caps) => caps.isMaintainer,
+      nav: { label: 'Access', order: 90 },
     },
   ],
 };

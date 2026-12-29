@@ -54,14 +54,14 @@
  * serialised — undecided blocks completion, decided-no does not, and a `false`
  * written into the JSON blob reads the same as a field that was never there.
  *
- * @typedef {{ value: string | string[], justification?: string, remediationRequired?: 'yes' | 'no', remediationActions?: Array<{id: string, text: string}>, freeFormRemediation?: string, remediationStatus?: RemediationStatus, capture?: Record<string, string | { loginName: string, displayName: string } | Array<string | RemediationAction>> }} Answer
+ * @typedef {{ value: string | string[], justification?: string, remediationRequired?: 'yes' | 'no', remediationActions?: Array<{id: string, text: string}>, freeFormRemediation?: string, remediationStatus?: RemediationStatus, capture?: Record<string, string | { loginName: string, displayName: string, domain?: string, email?: string } | Array<string | RemediationAction>> }} Answer
  */
 
 /**
  * One **Issue Capture Field** declared by a Case Type: a typed input captured
  * against a *failed* Answer. `options` lists the choices for `select`/`radio`
  * (validated at capture time); a `person` is chosen from the directory and
- * stored as `{ loginName, displayName }`. `showWhen` conditions the field on a
+ * stored as `{ loginName, displayName, domain?, email? }`. `showWhen` conditions the field on a
  * sibling field of the same group, in the same operator vocabulary a Question
  * Definition uses, and a field it hides loses its stored value on the next
  * write. `required` holds the Case out of completion while the field is
@@ -203,10 +203,10 @@
  * `assignedReviewerManager` is an allocation-time operational cache and query
  * input behind `#/team-cases` and `#/my-team`; it is not frozen into a
  * Reportable or planned reporting snapshot. Settled history remains Staff
- * Hierarchy authoritative. `responsiblePartyManager` is a written record whose
- * Section access Role is to
- * be resolved live from the directory, since that Role carries `edit` on the
- * Conversation.
+ * Hierarchy authoritative. `responsiblePartyManager` is a written record,
+ * stamped by both clients whenever `responsibleParty` is written, whose Section
+ * access Role is to be resolved live from the directory, since that Role carries
+ * `edit` on the Conversation.
  *
  * `reviewRequired` is read and written on the row but no longer drives any
  * app behaviour: nothing sets it and nothing filters on it. It stays on the
@@ -236,12 +236,12 @@
  * voidedAt?: string | null,
  * voidedBy?: string | null,
  * outcome?: string | null,
- * outcomeAtCompletion?: string,
+ * outcomeAtCompletion?: string | null,
  * questionBankVersion?: string,
- * hadRemediation?: boolean,
- * effectiveOutcome?: string,
- * effectiveHadRemediation?: boolean,
- * outcomeOverridden?: boolean,
+ * hadRemediation?: boolean | null,
+ * effectiveOutcome?: string | null,
+ * effectiveHadRemediation?: boolean | null,
+ * outcomeOverridden?: boolean | null,
  * amendedOutcome?: AmendedOutcome | null,
  * appeals?: Appeal[],
  * responsiblePartyManager?: string | null,
@@ -403,13 +403,21 @@
 
 /**
  * A directory person returned by `searchPeople`, already reduced to a bare
- * account `loginName` (claims prefix + domain stripped).
+ * account `loginName` (claims prefix + domain stripped). `domain` is the AD
+ * domain the directory named them with, when it named one.
  *
- * @typedef {{ loginName: string, displayName: string, email?: string }} PersonResult
+ * @typedef {{ loginName: string, displayName: string, domain?: string, email?: string }} PersonResult
  */
 
 /**
- * @typedef {{ ok: boolean, status: number, data?: CaseRow }} PatchResult
+ * `failure` is absent when the client could not tell why; classify from `status`.
+ *
+ * @typedef {{
+ * ok: boolean,
+ * status: number,
+ * data?: CaseRow,
+ * failure?: import('./services/save-failure.js').SaveFailure
+ * }} PatchResult
  */
 
 /**
@@ -459,6 +467,85 @@
  */
 
 /**
+ * `recorded` is written before the Case changes; `not-applied` follows it if the change fails.
+ *
+ * @typedef {'recorded' | 'not-applied'} SupportLogOutcome
+ */
+
+/**
+ * One field a support action changed, as it was and as it became.
+ *
+ * @typedef {{ field: string, before: unknown, after: unknown }} SupportLogChange
+ */
+
+/**
+ * One Support Log entry; `createdAt` and `createdBy` are SharePoint's own Created and Author.
+ *
+ * @typedef {{
+ * id: string,
+ * caseType: string,
+ * caseId: string,
+ * caseReference: string,
+ * action: string,
+ * reason: string,
+ * changes: SupportLogChange[],
+ * outcome: SupportLogOutcome,
+ * relatesTo: string | null,
+ * createdAt: string,
+ * createdBy: string
+ * }} SupportLogEntry
+ */
+
+/**
+ * A Support Log entry as written: everything but what SharePoint stamps.
+ *
+ * @typedef {Omit<SupportLogEntry, 'id' | 'createdAt' | 'createdBy'>} NewSupportLogEntry
+ */
+
+/**
+ * `recorded` is written before the groups change; a follow-up says `not-applied` or `partly-applied` if they did not all change.
+ *
+ * @typedef {'recorded' | 'not-applied' | 'partly-applied'} AccessLogOutcome
+ */
+
+/**
+ * One Access Log entry; `account` is the bare login of the person it is about and `caseType` is empty for a role with none.
+ *
+ * @typedef {{
+ * id: string,
+ * account: string,
+ * targetName: string,
+ * action: 'grant' | 'revoke',
+ * role: string,
+ * caseType: string,
+ * reason: string,
+ * changes: SupportLogChange[],
+ * outcome: AccessLogOutcome,
+ * relatesTo: string | null,
+ * createdAt: string,
+ * createdBy: string
+ * }} AccessLogEntry
+ */
+
+/**
+ * An Access Log entry as written: everything but what SharePoint stamps.
+ *
+ * @typedef {Omit<AccessLogEntry, 'id' | 'createdAt' | 'createdBy'>} NewAccessLogEntry
+ */
+
+/**
+ * Whether the signed-in user may change a group's membership, or the group is not there at all.
+ *
+ * @typedef {'editable' | 'read-only' | 'missing'} GroupEditability
+ */
+
+/**
+ * The outcome of one membership write; an HTTP failure is a value here and never a throw.
+ *
+ * @typedef {{ ok: true } | { ok: false, status: number }} GroupMemberWrite
+ */
+
+/**
  * Every REST consumer codes against this interface. Both MockSharePointClient
  * and HttpSharePointClient satisfy it identically. `resolveManagers` returns
  * canonical lower-cased bare account names; unresolved or absent managers are
@@ -472,8 +559,17 @@
  * getCurrentUserGroups: () => Promise<string[]>,
  * getCurrentUser: () => Promise<CurrentUser>,
  * listRoadmapItems: () => Promise<RoadmapItem[]>,
+ * listSupportLog: (subject: { caseType: string, caseId: string }, opts?: { signal?: AbortSignal }) => Promise<SupportLogEntry[]>,
+ * addSupportLogEntry: (entry: NewSupportLogEntry) => Promise<string>,
  * searchPeople: (query: string) => Promise<PersonResult[]>,
- * resolveUsers: (accountNames: string[]) => Promise<Record<string, string | null>>,
+ * listGroupMembers: (groupName: string, opts?: { signal?: AbortSignal }) => Promise<PersonResult[]>,
+ * listUserGroups: (account: string, opts?: { signal?: AbortSignal }) => Promise<string[]>,
+ * getGroupEditability: (groupNames: string[], opts?: { signal?: AbortSignal }) => Promise<Record<string, GroupEditability>>,
+ * addGroupMember: (groupName: string, account: string) => Promise<GroupMemberWrite>,
+ * removeGroupMember: (groupName: string, account: string) => Promise<GroupMemberWrite>,
+ * listAccessLog: (subject: { account: string }, opts?: { signal?: AbortSignal }) => Promise<AccessLogEntry[]>,
+ * addAccessLogEntry: (entry: NewAccessLogEntry) => Promise<string>,
+ * resolveUsers: (accountNames: string[], opts?: { domains?: Record<string, string> }) => Promise<Record<string, string | null>>,
  * resolveManagers: (accountNames: string[]) => Promise<Record<string, string | null>>,
  * getBankVersion: (slug: string) => Promise<string | null>,
  * getVersionedExport: (slug: string, version: string) => Promise<VersionedExport | null>
@@ -588,9 +684,13 @@
  * Amendment Reasons in `lib/amendment-reasons.js` rather than narrowing them,
  * which is why the key is named for the direction it travels in.
  *
+ * `selectQuestions` optionally narrows the bank for one Case by its `details`,
+ * returning the questions to keep.
+ *
  * @typedef {{
  * questions: QuestionDefinition[],
  * computeOutcome: (answers: Record<string, Answer>) => OutcomeResult,
+ * selectQuestions?: (questions: QuestionDefinition[], details: Record<string, string>) => QuestionDefinition[],
  * outcomeOptions: OutcomeOption[],
  * defaultOutcomeId: string,
  * labels?: Label[],

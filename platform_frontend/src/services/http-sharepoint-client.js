@@ -1,6 +1,11 @@
 // @ts-check
-import { toBareAccount, toClaimsLogin } from './account-name.js';
+import {
+  toAccountDomain,
+  toBareAccount,
+  toClaimsLogin,
+} from './account-name.js';
 import { withAssignmentStamp } from './assignment-stamp.js';
+import { withResponsiblePartyManager } from './responsible-party-manager.js';
 import { CASE_STATUS } from '../lib/case-statuses.js';
 import {
   isOverdue,
@@ -12,6 +17,9 @@ import {
   versionedExportName,
 } from '../lib/bank-artifacts.js';
 import { declaredBankVersion } from '../lib/bank-version.js';
+import { isAbortError } from '../lib/abort.js';
+import { toStorableText } from '../lib/storable-text.js';
+import { classifySaveFailure } from './save-failure.js';
 
 /** @typedef {import('../sharepoint-client.js').CaseRow} CaseRow */
 /** @typedef {import('../sharepoint-client.js').PersonResult} PersonResult */
@@ -23,6 +31,9 @@ import { declaredBankVersion } from '../lib/bank-version.js';
 /** @typedef {import('../sharepoint-client.js').Answer} Answer */
 /** @typedef {import('../sharepoint-client.js').Message} Message */
 /** @typedef {import('../sharepoint-client.js').RoadmapItem} RoadmapItem */
+/** @typedef {import('../sharepoint-client.js').SupportLogEntry} SupportLogEntry */
+/** @typedef {import('../sharepoint-client.js').NewSupportLogEntry} NewSupportLogEntry */
+/** @typedef {import('./save-failure.js').SaveFailure} SaveFailure */
 
 /**
  * @typedef {(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>} FetchImpl
@@ -43,6 +54,22 @@ const CONTENT_TYPE_JSON = 'application/json;odata=nometadata;charset=utf-8';
 const DEFAULT_THROTTLE_MS = 1000;
 const ROADMAP_LIST_NAME = 'Roadmap';
 const ROADMAP_STATUSES = new Set(['LIVE', 'IN PROGRESS', 'UPCOMING']);
+// SharePoint's PrincipalType for a user, as opposed to a group.
+const USER_PRINCIPAL = 1;
+const SUPPORT_LOG_LIST_NAME = 'CaseSupportLog';
+const ACCESS_LOG_LIST_NAME = 'CoraAccessLog';
+
+// Lists that are one list for every environment, because the records are about shared groups.
+const UNPREFIXED_LISTS = new Set([ACCESS_LOG_LIST_NAME]);
+
+const ACCESS_LOG_SELECT =
+  '$select=Id,Title,TargetName,AccessAction,AccessRole,CaseType,Reason,' +
+  'Changes,Outcome,RelatesTo,Created,Author/Title,Author/Name&$expand=Author';
+
+// Author is expanded so the log shows a name rather than a site-local user id.
+const SUPPORT_LOG_SELECT =
+  '$select=Id,Title,CaseType,CaseId,SupportAction,Reason,Changes,Outcome,' +
+  'RelatesTo,Created,Author/Title,Author/Name&$expand=Author';
 
 // Page size for `countCases`' Id-only read. 5,000 is SharePoint's List View
 // Threshold and the largest page it will serve; anything beyond it comes back
@@ -102,26 +129,41 @@ const CASE_SELECT =
 const CASE_EXPAND =
   '$expand=AssignedReviewer,ResponsibleParty,AssignedReviewerManager,ResponsiblePartyManager,VoidedBy';
 
+/** The Case row's Person columns, each expanded with its claims login `Name`. */
+const PERSON_COLUMNS = [
+  'AssignedReviewer',
+  'ResponsibleParty',
+  'AssignedReviewerManager',
+  'ResponsiblePartyManager',
+  'VoidedBy',
+];
+
 /** @typedef {{ Key?: unknown, Value?: unknown }} UserProfileProperty */
 
 /**
+ * The profile's `Manager` property as SharePoint spelled it, domain included.
+ *
  * @param {unknown} body
- * @returns {{ displayName: string | null, manager: string | null }}
+ * @returns {unknown}
  */
-function profileFromProperties(body) {
-  const profile = /** @type {any} */ (body);
-  const displayName = profile?.DisplayName;
-  const rawProperties = profile?.UserProfileProperties;
+function rawManagerLogin(body) {
+  const rawProperties = /** @type {any} */ (body)?.UserProfileProperties;
   /** @type {UserProfileProperty[]} */
   const properties = Array.isArray(rawProperties)
     ? rawProperties
     : Array.isArray(rawProperties?.results)
       ? rawProperties.results
       : [];
-  const managerProperty = properties.find(
-    (property) => property?.Key === 'Manager'
-  );
-  const rawManager = managerProperty?.Value;
+  return properties.find((property) => property?.Key === 'Manager')?.Value;
+}
+
+/**
+ * @param {unknown} body
+ * @returns {{ displayName: string | null, manager: string | null }}
+ */
+function profileFromProperties(body) {
+  const displayName = /** @type {any} */ (body)?.DisplayName;
+  const rawManager = rawManagerLogin(body);
   const manager =
     typeof rawManager === 'string' && rawManager !== ''
       ? toBareAccount(rawManager).toLowerCase()
@@ -145,6 +187,7 @@ export class HttpSharePointClient {
     // Environment scoping: the prefix is applied centrally in
     // _listItemUrl/_listItemsUrl so every list access — including per-Case-Type
     // `opts.listName` overrides — lands in the environment's lists. Empty for prod.
+    // The one exemption is a list named in UNPREFIXED_LISTS, shared by every environment.
     this._listPrefix = opts.listPrefix ?? '';
     /** @type {FetchImpl} */
     this._fetch =
@@ -164,6 +207,10 @@ export class HttpSharePointClient {
      * @type {Map<string, number>}
      */
     this._userIds = new Map();
+    /** Lower-cased bare account to the AD domain SharePoint last named it with. @type {Map<string, string>} */
+    this._domains = new Map();
+    /** In-flight or settled directory lookups for accounts whose domain is unknown. @type {Map<string, Promise<string>>} */
+    this._domainLookups = new Map();
     /**
      * @type {Map<string, Promise<{ displayName: string | null, manager: string | null }>>}
      */
@@ -200,6 +247,7 @@ export class HttpSharePointClient {
       `?${CASE_SELECT}&${CASE_EXPAND}`;
     try {
       const body = await this._read(url, opts.signal);
+      this._learnCaseLogins(body);
       return rowFromItem(body, readEtag(body));
     } catch (err) {
       if (/** @type {any} */ (err).status === 404) return null;
@@ -217,9 +265,13 @@ export class HttpSharePointClient {
   async patchCase(id, fields, etag, opts = {}) {
     const url = this._listItemUrl(this._requireListName(opts), id);
     try {
-      // The Assigned Reviewer's clock is paired with the Reviewer before the
-      // row is serialised, so a caller that hands over a Case cannot forget it.
-      const stamped = withAssignmentStamp(fields, this._now);
+      // The Assigned Reviewer's clock is paired with the Reviewer, and the
+      // Responsible Party with their manager, before the row is serialised, so
+      // a caller that names either person cannot forget what goes with them.
+      const stamped = withAssignmentStamp(
+        await withResponsiblePartyManager(fields, this),
+        this._now
+      );
       const item = itemFromRow(stamped);
       // The Person columns are the fields whose value cannot be derived from
       // the row alone: SharePoint writes them by id, so the account name has to
@@ -239,19 +291,19 @@ export class HttpSharePointClient {
         );
       }
       if (fields.assignedReviewerManager !== undefined) {
-        item.AssignedReviewerManagerId = await this._ensureUserId(
+        item.AssignedReviewerManagerId = await this._ensureManagerId(
           fields.assignedReviewerManager ?? ''
         );
       }
-      if (fields.responsiblePartyManager !== undefined) {
-        item.ResponsiblePartyManagerId = await this._ensureUserId(
-          fields.responsiblePartyManager ?? ''
+      if (stamped.responsiblePartyManager !== undefined) {
+        item.ResponsiblePartyManagerId = await this._ensureManagerId(
+          stamped.responsiblePartyManager ?? ''
         );
       }
       if (fields.voidedBy !== undefined) {
         item.VoidedById = await this._ensureUserId(fields.voidedBy ?? '');
       }
-      const body = JSON.stringify(item);
+      const body = JSON.stringify(storableItem(item));
       const data = await this._write(url, 'PATCH', { 'If-Match': etag }, body);
       if (data === null) {
         // The confirmation re-read belongs to the write, not to whoever asked
@@ -260,7 +312,9 @@ export class HttpSharePointClient {
         const row = await this.getCase(id, {
           listName: this._requireListName(opts),
         });
-        if (!row) return { ok: false, status: 404 };
+        if (!row) {
+          return { ok: false, status: 404, failure: { reason: 'not-found' } };
+        }
         return { ok: true, status: 204, data: row };
       }
       const newEtag = readEtag(data);
@@ -276,8 +330,7 @@ export class HttpSharePointClient {
         data: { ...row, etag: newEtag || row.etag },
       };
     } catch (err) {
-      const status = /** @type {any} */ (err).status || 500;
-      return { ok: false, status };
+      return patchFailure(err);
     }
   }
 
@@ -311,6 +364,7 @@ export class HttpSharePointClient {
         : await this._getAllPages(url, opts.signal);
     return items.map((raw) => {
       const item = /** @type {Record<string, unknown>} */ (raw);
+      this._learnCaseLogins(item);
       return rowFromItem(item, readEtag(item));
     });
   }
@@ -365,6 +419,58 @@ export class HttpSharePointClient {
     );
   }
 
+  /**
+   * Every Support Log entry for one Case, newest first, filtered on the two indexed columns.
+   *
+   * @param {{ caseType: string, caseId: string }} subject
+   * @param {{ signal?: AbortSignal }} [opts]
+   * @returns {Promise<SupportLogEntry[]>}
+   */
+  async listSupportLog({ caseType, caseId }, opts = {}) {
+    const filter =
+      `CaseType eq '${escapeOData(caseType)}' and ` +
+      `CaseId eq '${escapeOData(caseId)}'`;
+    const url =
+      this._listItemsUrl(SUPPORT_LOG_LIST_NAME) +
+      `?$filter=${encodeURIComponent(filter)}&${SUPPORT_LOG_SELECT}` +
+      '&$orderby=Created desc,Id desc';
+    const items = await this._getAllPages(url, opts.signal);
+    return items.map((item) =>
+      supportLogEntryFromItem(
+        /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (item))
+      )
+    );
+  }
+
+  /**
+   * Append one Support Log entry and return its id; SharePoint stamps who and when.
+   *
+   * @param {NewSupportLogEntry} entry
+   * @returns {Promise<string>}
+   */
+  async addSupportLogEntry(entry) {
+    const body = await this._write(
+      this._listItemsUrl(SUPPORT_LOG_LIST_NAME),
+      'POST',
+      {},
+      JSON.stringify({
+        Title: entry.caseReference,
+        CaseType: entry.caseType,
+        CaseId: entry.caseId,
+        SupportAction: entry.action,
+        Reason: toStorableText(entry.reason),
+        Changes: JSON.stringify(entry.changes),
+        Outcome: entry.outcome,
+        RelatesTo: entry.relatesTo ?? '',
+      })
+    );
+    const id = body?.Id ?? /** @type {any} */ (body?.d)?.Id;
+    if (id === undefined || id === null || id === '') {
+      throw new Error('The Support Log did not return an id for the new entry');
+    }
+    return String(id);
+  }
+
   /** @returns {Promise<string[]>} */
   async getCurrentUserGroups() {
     const items = await this._getAllPages(
@@ -380,6 +486,7 @@ export class HttpSharePointClient {
   async getCurrentUser() {
     const body = await this._read(this._absolute('/_api/web/currentUser'));
     const account = toBareAccount(String(body?.LoginName ?? ''));
+    this._learnLogin(body?.LoginName);
     // This read already answers the one person id every query needs — every
     // person filter in the app names the signed-in user, and the app reads them
     // before any route mounts. Taking it here is a correctness point rather
@@ -418,7 +525,18 @@ export class HttpSharePointClient {
   async searchPeople(query) {
     const q = query.trim();
     if (q === '') return [];
+    const entities = await this._searchPeopleEntities(q);
+    for (const entity of entities) this._learnLogin(entity?.Key);
+    return entities.map(personFromEntity);
+  }
 
+  /**
+   * The people-picker endpoint's raw entities for one query.
+   *
+   * @param {string} q
+   * @returns {Promise<any[]>}
+   */
+  async _searchPeopleEntities(q) {
     const url = this._absolute(
       '/_api/SP.UI.ApplicationPages.ClientPeoplePickerWebServiceInterface.clientPeoplePickerSearchUser'
     );
@@ -437,7 +555,190 @@ export class HttpSharePointClient {
     });
 
     const json = await this._write(url, 'POST', {}, body);
-    return peoplePickerEntities(json, url).map(personFromEntity);
+    return peoplePickerEntities(json, url);
+  }
+
+  /**
+   * The user members of one SharePoint group, by bare account; nested groups are not expanded.
+   *
+   * @param {string} groupName
+   * @param {{ signal?: AbortSignal }} [opts]
+   * @returns {Promise<PersonResult[]>}
+   */
+  async listGroupMembers(groupName, opts = {}) {
+    const url = this._absolute(
+      `/_api/web/sitegroups/getbyname('${encodeURIComponent(escapeOData(groupName))}')/users` +
+        '?$select=Id,Title,LoginName,Email,PrincipalType'
+    );
+    const items = await this._getAllPages(url, opts.signal);
+    return items.flatMap((item) => {
+      const rec = /** @type {Record<string, unknown>} */ (item);
+      if (rec.PrincipalType !== USER_PRINCIPAL) return [];
+      const loginName = toBareAccount(String(rec.LoginName ?? ''));
+      if (!loginName) return [];
+      this._learnLogin(rec.LoginName);
+      // The member read already answers the user id a Person write needs.
+      const id = Number(rec.Id);
+      if (Number.isFinite(id) && id > 0) this._userIds.set(loginName, id);
+      const displayName = String(rec.Title ?? loginName);
+      return typeof rec.Email === 'string' && rec.Email !== ''
+        ? [{ loginName, displayName, email: rec.Email }]
+        : [{ loginName, displayName }];
+    });
+  }
+
+  /**
+   * The SharePoint groups a person belongs to directly, by title; a person the site has never seen holds none.
+   *
+   * @param {string} account
+   * @param {{ signal?: AbortSignal }} [opts]
+   * @returns {Promise<string[]>}
+   */
+  async listUserGroups(account, opts = {}) {
+    const login = await this._claimsLoginFor(account);
+    const url = this._absolute(
+      `/_api/web/siteusers/getbyloginname(@v)/groups?@v='${encodeURIComponent(escapeOData(login))}'&$select=Id,Title`
+    );
+    try {
+      const items = await this._getAllPages(url, opts.signal);
+      return items.map((item) =>
+        String(/** @type {Record<string, unknown>} */ (item).Title ?? '')
+      );
+    } catch (err) {
+      if (/** @type {any} */ (err).status === 404) return [];
+      throw err;
+    }
+  }
+
+  /**
+   * Whether the signed-in user may change each named group's membership; a group that is not there is `missing`.
+   *
+   * @param {string[]} groupNames
+   * @param {{ signal?: AbortSignal }} [opts]
+   * @returns {Promise<Record<string, import('../sharepoint-client.js').GroupEditability>>}
+   */
+  async getGroupEditability(groupNames, opts = {}) {
+    const entries = await Promise.all(
+      [...new Set(groupNames)].map(async (name) => {
+        const url = this._absolute(
+          `/_api/web/sitegroups/getbyname('${encodeURIComponent(escapeOData(name))}')` +
+            '?$select=Id,CanCurrentUserEditMembership'
+        );
+        try {
+          const body = await this._read(url, opts.signal);
+          return /** @type {const} */ ([
+            name,
+            body?.CanCurrentUserEditMembership === true
+              ? 'editable'
+              : 'read-only',
+          ]);
+        } catch (err) {
+          if (/** @type {any} */ (err).status === 404) {
+            return /** @type {const} */ ([name, 'missing']);
+          }
+          throw err;
+        }
+      })
+    );
+    return Object.fromEntries(entries);
+  }
+
+  /**
+   * Add a person to a group as the signed-in user; the failure comes back as a status, never a throw.
+   *
+   * @param {string} groupName
+   * @param {string} account
+   * @returns {Promise<import('../sharepoint-client.js').GroupMemberWrite>}
+   */
+  async addGroupMember(groupName, account) {
+    try {
+      await this._write(
+        this._absolute(
+          `/_api/web/sitegroups/getbyname('${encodeURIComponent(escapeOData(groupName))}')/users`
+        ),
+        'POST',
+        {},
+        JSON.stringify({ LoginName: await this._claimsLoginFor(account) })
+      );
+      return { ok: true };
+    } catch (err) {
+      return membershipWriteFailure(err);
+    }
+  }
+
+  /**
+   * Take a person out of a group as the signed-in user; the failure comes back as a status, never a throw.
+   *
+   * @param {string} groupName
+   * @param {string} account
+   * @returns {Promise<import('../sharepoint-client.js').GroupMemberWrite>}
+   */
+  async removeGroupMember(groupName, account) {
+    try {
+      await this._write(
+        this._absolute(
+          `/_api/web/sitegroups/getbyname('${encodeURIComponent(escapeOData(groupName))}')/users/removebyloginname(@v)` +
+            `?@v='${encodeURIComponent(escapeOData(await this._claimsLoginFor(account)))}'`
+        ),
+        'POST',
+        {},
+        null
+      );
+      return { ok: true };
+    } catch (err) {
+      return membershipWriteFailure(err);
+    }
+  }
+
+  /**
+   * Every Access Log entry about one person, newest first, filtered on the indexed Title column.
+   *
+   * @param {{ account: string }} subject
+   * @param {{ signal?: AbortSignal }} [opts]
+   * @returns {Promise<import('../sharepoint-client.js').AccessLogEntry[]>}
+   */
+  async listAccessLog({ account }, opts = {}) {
+    const filter = `Title eq '${escapeOData(account)}'`;
+    const url =
+      this._listItemsUrl(ACCESS_LOG_LIST_NAME) +
+      `?$filter=${encodeURIComponent(filter)}&${ACCESS_LOG_SELECT}` +
+      '&$orderby=Created desc,Id desc';
+    const items = await this._getAllPages(url, opts.signal);
+    return items.map((item) =>
+      accessLogEntryFromItem(
+        /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (item))
+      )
+    );
+  }
+
+  /**
+   * Append one Access Log entry and return its id; SharePoint stamps who and when.
+   *
+   * @param {import('../sharepoint-client.js').NewAccessLogEntry} entry
+   * @returns {Promise<string>}
+   */
+  async addAccessLogEntry(entry) {
+    const body = await this._write(
+      this._listItemsUrl(ACCESS_LOG_LIST_NAME),
+      'POST',
+      {},
+      JSON.stringify({
+        Title: entry.account,
+        TargetName: entry.targetName,
+        AccessAction: entry.action,
+        AccessRole: entry.role,
+        CaseType: entry.caseType,
+        Reason: toStorableText(entry.reason),
+        Changes: JSON.stringify(entry.changes),
+        Outcome: entry.outcome,
+        RelatesTo: entry.relatesTo ?? '',
+      })
+    );
+    const id = body?.Id ?? /** @type {any} */ (body?.d)?.Id;
+    if (id === undefined || id === null || id === '') {
+      throw new Error('The Access Log did not return an id for the new entry');
+    }
+    return String(id);
   }
 
   /**
@@ -449,9 +750,13 @@ export class HttpSharePointClient {
    * cached `displayName`.
    *
    * @param {string[]} accountNames
+   * @param {{ domains?: Record<string, string> }} [opts] domains already known for some accounts, e.g. stored beside them in the Answers JSON
    * @returns {Promise<Record<string, string | null>>}
    */
-  async resolveUsers(accountNames) {
+  async resolveUsers(accountNames, opts = {}) {
+    for (const [account, domain] of Object.entries(opts.domains ?? {})) {
+      this._learnDomain(account, domain);
+    }
     const unique = [...new Set(accountNames)];
     const entries = await Promise.all(
       unique.map(async (account) => {
@@ -511,12 +816,13 @@ export class HttpSharePointClient {
    * @returns {Promise<{ displayName: string | null, manager: string | null }>}
    */
   async _readUserProfile(account) {
-    const login = toClaimsLogin(account);
+    const login = await this._claimsLoginFor(account);
     const url = this._absolute(
       `/_api/SP.UserProfiles.PeopleManager/GetPropertiesFor(accountName=@v)?@v='${encodeURIComponent(login)}'`
     );
     try {
       const body = await this._read(url);
+      this._learnLogin(rawManagerLogin(body));
       return profileFromProperties(body);
     } catch {
       return { displayName: null, manager: null };
@@ -620,6 +926,8 @@ export class HttpSharePointClient {
       const err = new Error(`HTTP Error: ${res.status}`);
       // @ts-ignore
       err.status = res.status;
+      // @ts-ignore
+      err.spMessage = await sharePointMessage(res);
       throw err;
     }
     if (res.status === 204) return null;
@@ -721,6 +1029,84 @@ export class HttpSharePointClient {
   }
 
   /**
+   * Remember the domain a full login names, keyed by its bare account.
+   *
+   * @param {unknown} login
+   */
+  _learnLogin(login) {
+    const text = typeof login === 'string' ? login : '';
+    this._learnDomain(toBareAccount(text), toAccountDomain(text));
+  }
+
+  /**
+   * @param {string} account
+   * @param {unknown} domain
+   */
+  _learnDomain(account, domain) {
+    if (account && typeof domain === 'string' && domain !== '') {
+      this._domains.set(account.toLowerCase(), domain);
+    }
+  }
+
+  /**
+   * Remember the domain of every person a Case read expanded.
+   *
+   * @param {Record<string, unknown>} item
+   */
+  _learnCaseLogins(item) {
+    for (const column of PERSON_COLUMNS) {
+      this._learnLogin(/** @type {any} */ (item?.[column])?.Name);
+    }
+  }
+
+  /**
+   * The full claims login for a bare account, in its own domain when known or found.
+   *
+   * @param {string} account
+   * @returns {Promise<string>}
+   */
+  async _claimsLoginFor(account) {
+    const known = this._domains.get(account.toLowerCase());
+    return toClaimsLogin(account, known ?? (await this._lookupDomain(account)));
+  }
+
+  /**
+   * An unknown account's domain from the directory, `''` (the default) unless exactly one domain holds it.
+   *
+   * @param {string} account
+   * @returns {Promise<string>}
+   */
+  _lookupDomain(account) {
+    const key = account.toLowerCase();
+    const pending = this._domainLookups.get(key);
+    if (pending) return pending;
+    const lookup = this._searchPeopleEntities(account).then(
+      (entities) => {
+        /** @type {Map<string, string>} */
+        const domains = new Map();
+        for (const entity of entities) {
+          const login = String(entity?.Key ?? '');
+          const domain = toAccountDomain(login);
+          if (toBareAccount(login).toLowerCase() === key && domain) {
+            domains.set(domain.toLowerCase(), domain);
+          }
+        }
+        if (domains.size !== 1) return '';
+        const [domain] = domains.values();
+        this._learnDomain(account, domain);
+        return domain;
+      },
+      () => {
+        // A failed lookup is retried next time rather than settled as "unknown".
+        this._domainLookups.delete(key);
+        return '';
+      }
+    );
+    this._domainLookups.set(key, lookup);
+    return lookup;
+  }
+
+  /**
    * The value SharePoint takes for a Person column named by `account`: the
    * numeric id for somebody, `null` for nobody. An empty account means the
    * column is being cleared, and SharePoint clears a Person column with
@@ -745,7 +1131,8 @@ export class HttpSharePointClient {
    *
    * A response carrying no usable id throws rather than yielding `NaN` — a
    * write caller turns that into a failed save, a filter caller into a
-   * rejected query.
+   * rejected query. That and a refused EnsureUser carry a `saveFailure`
+   * naming the account; a lost connection or permission refusal does not.
    *
    * @param {string} account bare account login name, never empty
    * @returns {Promise<number>}
@@ -753,21 +1140,52 @@ export class HttpSharePointClient {
   async _resolveUserId(account) {
     const cached = this._userIds.get(account);
     if (cached !== undefined) return cached;
-    const body = await this._write(
-      this._absolute('/_api/web/ensureuser'),
-      'POST',
-      {},
-      JSON.stringify({ logonName: toClaimsLogin(account) })
-    );
+    const logonName = await this._claimsLoginFor(account);
+    // Digest first, so a digest failure isn't blamed on the person.
+    await this._ensureDigest();
+    let body;
+    try {
+      body = await this._write(
+        this._absolute('/_api/web/ensureuser'),
+        'POST',
+        {},
+        JSON.stringify({ logonName })
+      );
+    } catch (err) {
+      throw asPersonNotFound(err, account);
+    }
     const id = Number(body?.Id ?? /** @type {any} */ (body?.d)?.Id);
     // Ids are allocated from 1, so anything below that is not a person.
     // Rejecting zero here is what lets every caller treat a resolved id as
     // truthy without a filter condition quietly disappearing.
     if (!Number.isFinite(id) || id <= 0) {
-      throw new Error(`EnsureUser returned no id for account "${account}"`);
+      throw withSaveFailure(
+        new Error(`EnsureUser returned no id for account "${account}"`),
+        account
+      );
     }
     this._userIds.set(account, id);
     return id;
+  }
+
+  /**
+   * A manager the directory cannot resolve is saved as nobody, so it does not
+   * cost the person's own change; any other failure still fails the save.
+   *
+   * @param {string} account bare account login name, or `''` for nobody
+   * @returns {Promise<number | null>}
+   */
+  async _ensureManagerId(account) {
+    try {
+      return await this._ensureUserId(account);
+    } catch (err) {
+      if (
+        /** @type {any} */ (err)?.saveFailure?.reason === 'person-not-found'
+      ) {
+        return null;
+      }
+      throw err;
+    }
   }
 
   /**
@@ -859,24 +1277,58 @@ export class HttpSharePointClient {
   async _fetchWithThrottle(url, init) {
     while (true) {
       init.signal?.throwIfAborted();
-      const res = await this._fetch(url, init);
+      const res = await this._fetchOrLoseConnection(url, init);
       if (res.status !== 429) return res;
       const ra = res.headers.get('Retry-After');
       await this._sleep(parseRetryAfter(ra));
     }
   }
 
+  /**
+   * A non-abort rejection means no response arrived (offline, VPN, DNS); it
+   * throws as status 0 to tell it from SharePoint answering with an error.
+   *
+   * @param {string} url
+   * @param {RequestInit} init
+   * @returns {Promise<Response>}
+   */
+  async _fetchOrLoseConnection(url, init) {
+    try {
+      return await this._fetch(url, init);
+    } catch (err) {
+      if (isAbortError(err)) throw err;
+      const lost = new Error(
+        `Network error: ${/** @type {any} */ (err)?.message ?? err}`
+      );
+      // @ts-ignore
+      lost.status = 0;
+      throw lost;
+    }
+  }
+
+  /**
+   * The list's title in this environment: prefixed, unless it is one list for every environment.
+   *
+   * @param {string} listName
+   * @returns {string}
+   */
+  _listTitle(listName) {
+    return UNPREFIXED_LISTS.has(listName)
+      ? listName
+      : this._listPrefix + listName;
+  }
+
   /** @param {string} listName @param {string} id */
   _listItemUrl(listName, id) {
     return this._absolute(
-      `/_api/web/lists/getbytitle('${encodeURIComponent(this._listPrefix + listName)}')/items('${encodeURIComponent(id)}')`
+      `/_api/web/lists/getbytitle('${encodeURIComponent(this._listTitle(listName))}')/items('${encodeURIComponent(id)}')`
     );
   }
 
   /** @param {string} listName */
   _listItemsUrl(listName) {
     return this._absolute(
-      `/_api/web/lists/getbytitle('${encodeURIComponent(this._listPrefix + listName)}')/items`
+      `/_api/web/lists/getbytitle('${encodeURIComponent(this._listTitle(listName))}')/items`
     );
   }
 
@@ -910,6 +1362,86 @@ function buildWriteInit(method, digest, extra, body) {
     },
     body,
   };
+}
+
+/**
+ * The message is under `odata.error` (nometadata, minimal) or `error`
+ * (verbose); a body that is absent or not JSON is no message.
+ *
+ * @param {Response} res
+ * @returns {Promise<string | undefined>}
+ */
+async function sharePointMessage(res) {
+  try {
+    const body =
+      typeof res.text === 'function'
+        ? JSON.parse(await res.text())
+        : await res.json();
+    const message =
+      body?.['odata.error']?.message?.value ?? body?.error?.message?.value;
+    return typeof message === 'string' && message !== '' ? message : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const NOT_ABOUT_THE_PERSON = new Set([0, 401, 403, 502, 503, 504]);
+
+/**
+ * @param {Error} err
+ * @param {string} account
+ * @returns {Error}
+ */
+function withSaveFailure(err, account) {
+  /** @type {SaveFailure} */
+  const failure = { reason: 'person-not-found', account };
+  // @ts-ignore
+  err.saveFailure = failure;
+  return err;
+}
+
+/**
+ * @param {unknown} err
+ * @param {string} account
+ * @returns {unknown}
+ */
+function asPersonNotFound(err, account) {
+  const status = /** @type {any} */ (err)?.status;
+  if (typeof status !== 'number' || NOT_ABOUT_THE_PERSON.has(status)) {
+    return err;
+  }
+  return withSaveFailure(/** @type {Error} */ (err), account);
+}
+
+/**
+ * An error with no status is a bug, not an HTTP answer: it stays a 500 that
+ * classifies as unknown.
+ *
+ * @param {unknown} err
+ * @returns {PatchResult}
+ */
+function patchFailure(err) {
+  const { status, spMessage, saveFailure } = /** @type {any} */ (err);
+  const code = typeof status === 'number' ? status : 500;
+  return {
+    ok: false,
+    status: code,
+    failure:
+      saveFailure ?? classifySaveFailure({ status: code, message: spMessage }),
+  };
+}
+
+/**
+ * @param {Record<string, unknown>} item
+ * @returns {Record<string, unknown>}
+ */
+function storableItem(item) {
+  return Object.fromEntries(
+    Object.entries(item).map(([column, value]) => [
+      column,
+      typeof value === 'string' ? toStorableText(value) : value,
+    ])
+  );
 }
 
 /** @param {string|null} ra */
@@ -1166,6 +1698,8 @@ function personFromEntity(e) {
   const loginName = toBareAccount(String(e?.Key ?? ''));
   /** @type {PersonResult} */
   const out = { loginName, displayName: String(e?.DisplayText ?? loginName) };
+  const domain = toAccountDomain(String(e?.Key ?? ''));
+  if (domain) out.domain = domain;
   const email = e?.EntityData?.Email;
   if (email) out.email = String(email);
   return out;
@@ -1328,6 +1862,103 @@ function roadmapItemFromItem(item) {
     status: /** @type {import('../sharepoint-client.js').RoadmapStatus} */ (
       status
     ),
+  };
+}
+
+/**
+ * One Support Log list item as a `SupportLogEntry`; unreadable `Changes` read as none.
+ *
+ * @param {Record<string, unknown>} item
+ * @returns {SupportLogEntry}
+ */
+function supportLogEntryFromItem(item) {
+  const outcome = String(item?.Outcome ?? '');
+  return {
+    id: String(item?.Id ?? ''),
+    caseType: String(item?.CaseType ?? ''),
+    caseId: String(item?.CaseId ?? ''),
+    caseReference: String(item?.Title ?? ''),
+    action: String(item?.SupportAction ?? ''),
+    reason: String(item?.Reason ?? ''),
+    changes: logChangesFromItem(item, 'Support Log'),
+    // An entry exists only because an action was taken, so anything else is recorded.
+    outcome: outcome === 'not-applied' ? 'not-applied' : 'recorded',
+    ...logStampFromItem(item),
+  };
+}
+
+/**
+ * A membership write's failure, except a 2xx whose body was empty or not JSON, which did change the group.
+ *
+ * @param {unknown} err
+ * @returns {import('../sharepoint-client.js').GroupMemberWrite}
+ */
+function membershipWriteFailure(err) {
+  if (err instanceof SyntaxError) return { ok: true };
+  return { ok: false, status: /** @type {any} */ (err).status || 500 };
+}
+
+/**
+ * One Access Log list item as an `AccessLogEntry`; an unknown outcome reads as recorded and unreadable `Changes` as none.
+ *
+ * @param {Record<string, unknown>} item
+ * @returns {import('../sharepoint-client.js').AccessLogEntry}
+ */
+function accessLogEntryFromItem(item) {
+  const outcome = String(item?.Outcome ?? '');
+  const action = String(item?.AccessAction ?? '');
+  return {
+    id: String(item?.Id ?? ''),
+    account: String(item?.Title ?? ''),
+    targetName: String(item?.TargetName ?? ''),
+    action: action === 'revoke' ? 'revoke' : 'grant',
+    role: String(item?.AccessRole ?? ''),
+    caseType: String(item?.CaseType ?? ''),
+    reason: String(item?.Reason ?? ''),
+    changes: logChangesFromItem(item, 'Access Log'),
+    outcome:
+      outcome === 'not-applied' || outcome === 'partly-applied'
+        ? outcome
+        : 'recorded',
+    ...logStampFromItem(item),
+  };
+}
+
+/**
+ * The `Changes` list of a log item; one that cannot be read as a list is none, with a warning naming the entry.
+ *
+ * @param {Record<string, unknown>} item
+ * @param {string} logName
+ * @returns {import('../sharepoint-client.js').SupportLogChange[]}
+ */
+function logChangesFromItem(item, logName) {
+  try {
+    const parsed = JSON.parse(String(item?.Changes ?? '[]'));
+    if (Array.isArray(parsed)) return parsed;
+    throw new Error('not a list');
+  } catch {
+    console.warn(
+      `${logName} entry "${String(item?.Id ?? '')}" has unreadable Changes and is shown without them.`
+    );
+    return [];
+  }
+}
+
+/**
+ * What every log item carries beyond its own columns: what it relates to, and SharePoint's own Created and Author.
+ *
+ * @param {Record<string, unknown>} item
+ * @returns {{ relatesTo: string | null, createdAt: string, createdBy: string }}
+ */
+function logStampFromItem(item) {
+  const author = /** @type {Record<string, unknown> | null} */ (
+    item?.Author && typeof item.Author === 'object' ? item.Author : null
+  );
+  const relatesTo = String(item?.RelatesTo ?? '');
+  return {
+    relatesTo: relatesTo === '' ? null : relatesTo,
+    createdAt: String(item?.Created ?? ''),
+    createdBy: String(author?.Title ?? author?.Name ?? ''),
   };
 }
 
