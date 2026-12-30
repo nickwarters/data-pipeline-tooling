@@ -60,6 +60,26 @@ export function reachedReportable(caseRow) {
 }
 
 /**
+ * Whether the frontline may be messaged about a Case that is not yet
+ * reportable, so must be able to tell which Case that is. Only a status the
+ * Case Type lists counts: a Conversation with no list is open by default, which
+ * is no statement that anyone is invited into it early.
+ *
+ * @param {CaseRow} caseRow
+ * @param {import('../sharepoint-client.js').SectionConfig | undefined} conversationSettings
+ * @returns {boolean}
+ */
+export function conversationOpenBeforeReportable(
+  caseRow,
+  conversationSettings
+) {
+  return (
+    !reachedReportable(caseRow) &&
+    Boolean(conversationSettings?.allowMessagesWhen?.includes(caseRow.status))
+  );
+}
+
+/**
  * Whether the Remediation Section has content to show.
  *
  * @param {import('../sharepoint-client.js').CaseRow} caseRow

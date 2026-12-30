@@ -5,7 +5,10 @@ import {
   sectionOptionsFor,
 } from '../../sections/registry.js';
 import { Outcome } from './outcome-view.js';
-import { reachedReportable } from '../../services/section-access.js';
+import {
+  reachedReportable,
+  READ_THROUGH_SUMMARY,
+} from '../../services/section-access.js';
 import { CASE_STATUS } from '../../lib/case-statuses.js';
 import { currentOutcome } from '../../evaluators/amended-outcome.js';
 import { generalAnswerKey } from '../../evaluators/general-questions.js';
@@ -36,6 +39,7 @@ import { GENERAL_QUESTIONS_TITLE } from './general-questions-view.js';
  * @property {import('../../services/section-access.js').Role[]} [roles] The viewer's roles on this Case, for a block whose content a Case Type narrows to certain of them.
  * @property {import('../../sharepoint-client.js').CaseTypeConfig | null} [caseTypeConfig] Read only to resolve each Section block's declared options.
  * @property {boolean} [showOutcome] `false` leaves the Outcome block out for this viewer. Drawn when absent.
+ * @property {boolean} [detailsOnly] Draw only the heading and the blocks read through the Summary's own access: no Outcome, key dates, General Questions or other Section's block.
  */
 
 /**
@@ -66,6 +70,17 @@ export function summaryView(props) {
     : undefined;
   /** @type {Node[]} */
   const children = [heading];
+  if (props.detailsOnly) {
+    const caseRow = props.caseRow;
+    if (!caseRow) return children;
+    for (const section of props.summarySections) {
+      if (!READ_THROUGH_SUMMARY.includes(/** @type {any} */ (section)))
+        continue;
+      const block = renderSectionBlock(props, section, caseRow);
+      if (block) children.push(block);
+    }
+    return children;
+  }
   if (!neverConcluded && props.showOutcome !== false) {
     const outcomeNodes = current
       ? Outcome({

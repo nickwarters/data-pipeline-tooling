@@ -3,6 +3,7 @@
 import { h } from '../../lib/html.js';
 import { CASE_STATUS } from '../../lib/case-statuses.js';
 import {
+  conversationOpenBeforeReportable,
   reachedReportable,
   remediationAudience,
 } from '../../evaluators/case-lifecycle.js';
@@ -15,7 +16,21 @@ import {
 import { subsetOf } from '../../lib/config-options.js';
 import { caseTypeOption } from '../../config/case-type-options.js';
 import { isForViewer, ROLES } from '../../services/section-access.js';
-import { sectionOptionsFor, sendHoldReasons } from '../registry.js';
+import {
+  sectionConfigFor,
+  sectionOptionsFor,
+  sendHoldReasons,
+} from '../registry.js';
+
+/** The roles that read the whole Summary at every status. */
+const REVIEWER_SIDE = [
+  'assignedReviewer',
+  'otherReviewer',
+  'reviewerManager',
+  'caseTypeOwner',
+  'controls',
+  'journeyOwner',
+];
 
 /** @satisfies {import('../contract.js').SectionPlugin} */
 export const SummaryPlugin = /** @type {const} */ ({
@@ -31,16 +46,20 @@ export const SummaryPlugin = /** @type {const} */ ({
     outcomeFor: subsetOf(ROLES),
   },
 
-  evaluateAccess({ caseRow, roles }) {
-    const reviewerSide = [
-      'assignedReviewer',
-      'otherReviewer',
-      'reviewerManager',
-      'caseTypeOwner',
-      'controls',
-      'journeyOwner',
-    ];
-    if (roles.some((role) => reviewerSide.includes(role))) {
+  evaluateAccess({ caseRow, roles, config }) {
+    if (roles.some((role) => REVIEWER_SIDE.includes(role))) {
+      return 'read-only';
+    }
+    const frontline =
+      roles.includes('responsibleParty') ||
+      roles.includes('responsiblePartyManager');
+    if (
+      frontline &&
+      conversationOpenBeforeReportable(
+        caseRow,
+        sectionConfigFor(config, 'conversation')
+      )
+    ) {
       return 'read-only';
     }
     if (roles.includes('responsibleParty') && reachedReportable(caseRow)) {
@@ -69,6 +88,15 @@ export const SummaryPlugin = /** @type {const} */ ({
       sendHold: sendHoldReasons({ caseRow, config })[0],
     });
     const roles = snapshot?.machine?.roles ?? [];
+    // Anyone off the reviewing side who has the Summary this early has it only
+    // to tell which Case they are being messaged about.
+    const detailsOnly =
+      Boolean(caseRow) &&
+      !roles.some((role) => REVIEWER_SIDE.includes(role)) &&
+      conversationOpenBeforeReportable(
+        caseRow,
+        sectionConfigFor(config, 'conversation')
+      );
     const summary = h(
       'div',
       { className: 'cora-summary' },
@@ -89,17 +117,20 @@ export const SummaryPlugin = /** @type {const} */ ({
         audience: remediationAudience(roles),
         roles,
         caseTypeConfig: config,
+        detailsOnly,
         showOutcome: isForViewer(
           sectionOptionsFor(config, 'summary').outcomeFor,
           roles
         ),
       })
     );
-    const completion = completionControlView({
-      control,
-      pending: route?.completionPending ?? false,
-      onComplete: actions?.onComplete,
-    });
+    const completion = detailsOnly
+      ? null
+      : completionControlView({
+          control,
+          pending: route?.completionPending ?? false,
+          onComplete: actions?.onComplete,
+        });
     return completion ? [summary, completion] : [summary];
   },
 });
