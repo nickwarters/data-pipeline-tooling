@@ -103,11 +103,14 @@ function editableGroup(group, props) {
 }
 
 /**
+ * One captioned, editable field, built by its type. Exported for a form that is
+ * not a set of groups.
+ *
  * @param {CaptureField} field
- * @param {CaptureGroupsProps} props
+ * @param {Pick<CaptureGroupsProps, 'capture' | 'namePrefix' | 'onCapture' | 'peopleSearch' | 'onPersonQuery'>} props
  * @returns {HTMLElement}
  */
-function editableField(field, props) {
+export function editableField(field, props) {
   // A field declaring a type nothing renders falls back to a text box, which is
   // what every field got before any type had a module of its own. The verify
   // gate refuses an unknown type, so the only way here is a field declaring

@@ -174,6 +174,31 @@ test('every assigned mock Case carries the moment it was assigned', () => {
   }
 });
 
+test('a mock Case awaits a Manager Check from the default Reviewer persona', () => {
+  const row = mockCases.find(
+    (c) =>
+      c.managerCheckRequired &&
+      c.status === 'In-progress' &&
+      c.assignedReviewer === personas.reviewer.userId
+  );
+  assert.ok(row, 'an In-progress Case carrying a Manager Check');
+  assert.ok(row.responsibleParty);
+  assert.ok(row.responsiblePartyManager);
+  assert.equal(row.managerCheck ?? null, null, 'nothing recorded yet');
+});
+
+test('a mock reportable Case carries a recorded Manager Check about a persona', () => {
+  const row = mockCases.find((c) => c.managerCheck && c.completedAt);
+  assert.ok(row, 'a Completed Case with a recorded Manager Check');
+  assert.equal(row.managerCheckRequired, true);
+  assert.ok(
+    Object.values(personas).some(
+      (persona) => persona.userId === row.responsiblePartyManager
+    ),
+    'the manager checked is a switchable ?asUser= persona'
+  );
+});
+
 // A seeded flag has to be a state the product could have reached: the demo set
 // is the first thing anyone sees, and an open Appeal with no Appeal — or an
 // awaiting clock reading an instant no writer could have stamped — demos a

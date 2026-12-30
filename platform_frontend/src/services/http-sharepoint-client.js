@@ -1748,6 +1748,11 @@ function rowFromItem(item, etag) {
     responsiblePartyManager: partyManager?.Name
       ? toBareAccount(String(partyManager.Name))
       : undefined,
+    // A list without the Manager Check columns reads as carrying none.
+    managerCheckRequired: Boolean(item?.ManagerCheckRequired),
+    managerCheck: /** @type {CaseRow['managerCheck']} */ (
+      parseJsonField(item?.ManagerCheck, null)
+    ),
     answers: /** @type {Record<string, Answer>} */ (
       parseJsonField(item?.Answers, {})
     ),
@@ -2033,6 +2038,9 @@ function itemFromRow(fields) {
     out.Conversation = JSON.stringify(fields.conversation);
   if (fields.details !== undefined)
     out.Details = JSON.stringify(fields.details);
+  // `managerCheckRequired` is read only: it is set where the Case is created.
+  if (fields.managerCheck !== undefined)
+    out.ManagerCheck = JSON.stringify(fields.managerCheck);
   return out;
 }
 

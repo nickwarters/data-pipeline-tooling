@@ -5,9 +5,10 @@ names mechanically snake_cased and the columns typed, with nothing derived or
 reshaped. ``AnswerRow``, ``AnswerCaptureRow``, ``AnswerActionRow`` and
 ``GeneralAnswerRow`` explode ``CaseVersion.answers``; ``ConversationMessageRow``
 and ``AppealRow`` explode ``conversation`` and ``appeals``; ``CaseDetailRow``
-explodes ``details``. See ``docs/data-dictionary-sharepoint-cases.md`` for the
-full field-level contract -- this module states the type declarations and the
-few non-obvious constraints behind them.
+explodes ``details``; ``ManagerCheckFieldRow`` explodes ``manager_check``. See
+``docs/data-dictionary-sharepoint-cases.md`` for the full field-level contract
+-- this module states the type declarations and the few non-obvious constraints
+behind them.
 
 Alongside the schemas, this module holds the feed's **declarations** -- the
 names it is known by and the identity a Case is keyed on. They live here
@@ -42,6 +43,9 @@ class CaseList:
     # PLACEHOLDER -- from the list's own settings page. The watermark is keyed
     # on it, so a wrong or shared GUID silently forks the feed's place.
     list_id: UUID
+    # Whether the list is provisioned with the Manager Check columns. Declared
+    # true, a response without them is refused; false, they may be absent.
+    has_manager_check: bool = False
 
 
 # Every Case list this feed polls; onboarding one is a new entry with its own
@@ -147,6 +151,10 @@ class CaseVersion:
     on_hold: bool
     placed_on_hold_at: datetime
 
+    # Marks a Case that carries a Manager Check: a second check, against the
+    # Responsible Party Manager, recorded on the same row.
+    manager_check_required: bool
+
     voided_at: datetime
     void_reason: str
     # Free text and the only thing an "other" void means, so it carries no
@@ -173,6 +181,7 @@ class CaseVersion:
     appeals: str
     amended_outcome: str
     details: str
+    manager_check: str
 
 
 @dataclass
@@ -384,6 +393,27 @@ class CaseDetailRow:
     others". Values are not normalised, and there is no ``value_json`` twin
     the way ``AnswerRow`` keeps one.
 
+    """
+
+    case_type: Annotated[str, NonNull()]
+    source_item_id: Annotated[str, NonNull()]
+    # datetime, not str -- see AnswerRow's own field for why.
+    source_modified_at: Annotated[datetime, NonNull()]
+    source_version: Annotated[str, NonNull()]
+    source_observation_id: Annotated[str, NonNull()]
+
+    field_key: Annotated[str, NonNull()]
+    value_text: str
+
+
+@dataclass
+class ManagerCheckFieldRow:
+    """One row per observation x Manager Check field, exploded from
+    ``manager_check``.
+
+    The blob is a flat ``field key -> string`` map, shaped like ``details``.
+    Neither the keys nor the values carry a vocabulary: the platform's form
+    fields are expected to change.
     """
 
     case_type: Annotated[str, NonNull()]

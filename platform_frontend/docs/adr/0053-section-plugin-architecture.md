@@ -271,6 +271,9 @@ remove that shape are what produced this ADR and ADR-0054 in turn.
 A Section the library never names was added end to end as the proof, and the
 properties are asserted rather than argued:
 
+_30 December 2026: the `secondReview` stub named here has been replaced by the
+**Manager Check** Section ([ADR-0061](./0061-manager-check-is-a-section-on-the-case-row.md))._
+
 - `src/sections/registry.js` is untouched by the diff that adds it, and a test
   holds the engine to importing no plugin module;
 - its id is in the `Section` union — `sections: { secondReview: {} }` compiles

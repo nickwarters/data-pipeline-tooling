@@ -61,6 +61,36 @@ def test_silver_snake_cases_coerces_and_keeps_the_provenance():
     assert row["source_observation_id"] == raw["source_observation_id"]
 
 
+@pytest.mark.parametrize(
+    "required, blob, typed",
+    [
+        pytest.param(True, '{"result":"Met"}', True, id="filled"),
+        pytest.param(True, None, True, id="not-yet-filled"),
+        pytest.param(False, None, False, id="not-required"),
+        pytest.param(None, None, None, id="absent"),
+    ],
+)
+def test_silver_types_the_manager_check_marker_and_keeps_the_blob_as_text(
+    required, blob, typed
+):
+    client = FakeListClient(
+        items(item(ManagerCheckRequired=required, ManagerCheck=blob))
+    )
+    writer = RecordingWriter()
+
+    to_silver(given_rows(landed(client)), writer, COMPLAINTS)
+
+    [row] = rows_of(writer)
+    if typed is None:
+        assert pd.isna(row["manager_check_required"])
+    else:
+        assert row["manager_check_required"] is typed
+    if blob is None:
+        assert pd.isna(row["manager_check"])
+    else:
+        assert row["manager_check"] == blob
+
+
 @pytest.mark.parametrize("cell", [None, "misfiled", "complaints"])
 def test_silver_settles_the_case_type_to_the_polled_lists_declared_one(cell):
     # The list's own CaseType cell is nullable and editable by hand, and gold

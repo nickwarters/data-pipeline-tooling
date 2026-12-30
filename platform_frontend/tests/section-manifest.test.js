@@ -28,10 +28,10 @@ test('the configured list is the Section list, and repeated reads agree', () => 
     'conversation',
     'details',
     'issues',
+    'managerCheck',
     'notes',
     'questions',
     'remediation',
-    'secondReview',
     'summary',
   ]);
   assert.deepEqual(sectionIds(), sectionIds(), 'repeated reads agree');
@@ -88,7 +88,7 @@ test('registered plugins derive tab order and ids', () => {
     [
       'details',
       'questions',
-      'secondReview',
+      'managerCheck',
       'issues',
       'summary',
       'remediation',

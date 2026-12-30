@@ -9,11 +9,12 @@ published once, over every list's accumulated history.
 - ``to_silver`` snake_cases those names, settles ``case_type`` to the
   polled list's declared one, then ``enforce``s ``CaseVersion`` -- coerce,
   quarantine value-rule breaches, validate, in that order.
-- The seven ``to_silver_*`` Detail Table steps (``answer``,
+- The eight ``to_silver_*`` Detail Table steps (``answer``,
   ``answer_capture``, ``answer_action``, ``general_answer``,
-  ``conversation_message``, ``appeal``, ``case_detail``) each explode one
-  blob -- or one level further into one -- of that same silver batch into
-  one row per child structure; see each builder's own docstring.
+  ``conversation_message``, ``appeal``, ``case_detail``,
+  ``manager_check_field``)
+  each explode one blob -- or one level further into one -- of that same silver
+  batch into one row per child structure; see each builder's own docstring.
 - ``gold.publish_gold`` rebuilds the current Case, the Detail Tables and six
   aggregates from the whole silver history, each with ``Refresh()`` -- four
   reduced from ``case_current``, and two from a Detail Table.
@@ -117,6 +118,7 @@ from .schema import (
     CaseVersion,
     ConversationMessageRow,
     GeneralAnswerRow,
+    ManagerCheckFieldRow,
     PersonRow,
 )
 
@@ -218,12 +220,17 @@ RAW_FEED_COLUMNS = (
     "Appeals",
     "AmendedOutcome",
     "Details",
+    "ManagerCheckRequired",
+    "ManagerCheck",
     "source_list_name",
     "source_item_id",
     "source_modified_at",
     "source_version",
     "source_observation_id",
 )
+
+# The stored columns only a list declared ``has_manager_check`` must answer with.
+MANAGER_CHECK_COLUMNS = ("ManagerCheckRequired", "ManagerCheck")
 
 # How far back each window reaches over the last one, and how far behind
 # SharePoint's clock its upper bound is held.
@@ -372,12 +379,18 @@ def _person_subfield(
     )
 
 
-def storable_observation(dataset: Dataset, *, list_name: str) -> Dataset:
+def storable_observation(
+    dataset: Dataset, *, list_name: str, has_manager_check: bool
+) -> Dataset:
     """Narrow one SharePoint read to the observation raw stores.
 
     ``observed_at`` is dropped rather than stored: an append-only target
     compares every non-key column, so a per-read stamp would make each
     overlapping re-read of an unchanged item look like a contradiction.
+
+    A list not declared ``has_manager_check`` lands any of
+    ``MANAGER_CHECK_COLUMNS`` it lacks as null; a declared one is held to them
+    like every other stored column.
     """
     frame = _flatten_people(dataset.to_pandas(), list_name)
     if frame.empty:
@@ -387,6 +400,10 @@ def storable_observation(dataset: Dataset, *, list_name: str) -> Dataset:
         # cast goes with it, since reindex types an invented column float.
         frame = frame.reindex(columns=list(RAW_FEED_COLUMNS)).astype("object")
     else:
+        if not has_manager_check:
+            for column in MANAGER_CHECK_COLUMNS:
+                if column not in frame.columns:
+                    frame[column] = None
         missing = [c for c in RAW_FEED_COLUMNS if c not in frame.columns]
         if missing:
             raise SharePointFeedError(
@@ -453,7 +470,11 @@ def to_raw(reader: Reader, writer: Writer, case_list: CaseList) -> Dataset:
     at = f"raw:{case_list.case_type}"
     data = read(reader, name=f"{at}:read")
     data = transform(
-        partial(storable_observation, list_name=case_list.list_name),
+        partial(
+            storable_observation,
+            list_name=case_list.list_name,
+            has_manager_check=case_list.has_manager_check,
+        ),
         data,
         name=f"{at}:observation",
     )
@@ -529,9 +550,9 @@ def derive_value_text(dataset: Dataset) -> Dataset:
 
 
 def encode_detail_value(dataset: Dataset) -> Dataset:
-    """Add ``value_text``, a faithful text rendering of the exploded ``details``
-    value: a JSON string lands as itself, everything else as its JSON
-    encoding -- see the data dictionary's Part B/D.
+    """Add ``value_text``, a faithful text rendering of an exploded ``details``
+    or ``manager_check`` value: a JSON string lands as itself, everything else
+    as its JSON encoding -- see the data dictionary's Part B/D.
 
     ``str`` passthrough also stops the dict/list arm (already JSON-encoded by
     ``ExplodeJsonMap``) from being double-encoded.
@@ -854,6 +875,34 @@ def to_silver_case_detail(
     return write(writer, data, name=f"{at}:write")
 
 
+def to_silver_manager_check_field(
+    reader: Reader, writer: Writer, case_list: CaseList, reject_writer: Writer
+) -> Dataset:
+    """One list's manager-check-field table: explode ``manager_check`` into one
+    row per Manager Check field.
+
+    Everything ``to_silver_case_detail`` says applies: the blob is the same
+    flat map, a malformed one **raises**, and an off-contract value is encoded
+    to text. A Case with no blob yields no rows, whatever
+    ``manager_check_required`` says.
+    """
+    at = f"silver:{case_list.case_type}:manager_check_field"
+    data = read(reader, name=f"{at}:read")
+    data = transform(
+        ExplodeJsonMap(
+            column="manager_check",
+            key_into="field_key",
+            id_vars=list(DETAIL_ID_VARS),
+            value_into="value_text",
+        ),
+        data,
+        name=f"{at}:explode",
+    )
+    data = transform(encode_detail_value, data, name=f"{at}:encode-value")
+    data = enforce(ManagerCheckFieldRow, data, reject_writer=reject_writer, name=at)
+    return write(writer, data, name=f"{at}:write")
+
+
 # Every Detail Table this feed publishes, in the order run() drives them: the
 # table name, the function that produces it (every one sharing
 # to_silver_answer's (reader, writer, case_list, reject_writer) shape), and the
@@ -887,6 +936,11 @@ _DETAIL_TABLES = (
     (
         "case_detail",
         to_silver_case_detail,
+        ("source_observation_id", "field_key"),
+    ),
+    (
+        "manager_check_field",
+        to_silver_manager_check_field,
         ("source_observation_id", "field_key"),
     ),
 )

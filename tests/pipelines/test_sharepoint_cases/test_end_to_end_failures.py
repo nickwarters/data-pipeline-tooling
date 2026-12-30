@@ -76,6 +76,23 @@ def test_a_malformed_details_blob_raises_and_case_version_details_still_holds_it
     assert case_version["details"] == "not json"
 
 
+def test_a_malformed_manager_check_blob_raises_and_case_version_still_holds_it(
+    base_dir,
+):
+    run_log = RecordingRunLog()
+    client = FakeListClient(items(item(ManagerCheck="not json")))
+    context = RunContext(base_dir=base_dir, pipeline=FEED_NAME, run_log=run_log)
+
+    with pytest.raises(JsonShapeError):
+        run(context, client=client)
+
+    med = medallion(StoreRegistry(base_dir), FEED_NAME)
+    assert published_gold(run_log) == set()
+    assert SourceCheckpointStore(base_dir).watermark(SOURCE.key) is None
+    [case_version] = read_rows(med.silver, "case_version")
+    assert case_version["manager_check"] == "not json"
+
+
 # --- a gold build that blows up ----------------------------------------------
 
 

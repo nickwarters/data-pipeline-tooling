@@ -8,6 +8,7 @@ import { withAbortSignal } from '../services/abortable-client.js';
 import { patchRoute, patchSnapshot } from '../core/route-state.js';
 import { CaseLoader } from '../lib/case-loader.js';
 import { CASE_STATUS } from '../lib/case-statuses.js';
+import { caseTypeOption } from '../config/case-type-options.js';
 import {
   allApplicableAnswered,
   evaluate,
@@ -17,6 +18,7 @@ import {
   getSectionPlugins,
   getSectionPlugin,
   sectionConfigFor,
+  sendHoldReasons,
   registerSectionPlugin,
 } from '../sections/registry.js';
 import {
@@ -659,8 +661,8 @@ function withPickRemembered(state) {
 /**
  * The Case Row columns no Section may write, whatever it declares.
  *
- * Two kinds, one reason each. `status`, `assignedReviewer` and
- * `responsibleParty` are read by `snapshot.machine` and by access resolution
+ * Two kinds, one reason each. `status`, `assignedReviewer`, `responsibleParty`
+ * and `managerCheckRequired` (which the app never writes at all) are read by `snapshot.machine` and by access resolution
  * from the copy of the row they were built with at load, so moving them in the
  * store shows a new value beside `can*` answers and a Role grant that both
  * still answer from the old one. The rest are `CaseMachine`'s transitions,
@@ -678,6 +680,7 @@ const FRAMEWORK_OWNED_CASE_FIELDS = Object.freeze([
   'status',
   'assignedReviewer',
   'responsibleParty',
+  'managerCheckRequired',
   'outcomeAtCompletion',
   'amendedOutcome',
   'completedAt',
@@ -1262,8 +1265,14 @@ export function createRouteSlice(params, context) {
       clearCaptureSearch(questionId, fieldKey);
     };
 
+    // A Party set at Case creation is never written from here, which also
+    // switches off the clear that withdrawing the last remediation makes.
+    const canNameResponsibleParty =
+      (snapshot.machine?.canEditIssues ?? false) &&
+      caseTypeOption(config, 'responsiblePartySetBy') === 'reviewer';
+
     const clearResponsibleParty = () => {
-      if (!snapshot.machine?.canEditIssues) return;
+      if (!canNameResponsibleParty) return;
       clearResponsiblePartySearch();
       if (!currentResponsibleParty) return;
       currentResponsibleParty = '';
@@ -1289,7 +1298,7 @@ export function createRouteSlice(params, context) {
 
     /** @param {{ loginName: string, displayName: string }} party */
     const selectResponsibleParty = (party) => {
-      if (!snapshot.machine?.canEditIssues) return;
+      if (!canNameResponsibleParty) return;
       currentResponsibleParty = party.loginName;
       save.responsiblePartyChanged(party.loginName, party.displayName);
       clearResponsiblePartySearch();
@@ -1318,6 +1327,7 @@ export function createRouteSlice(params, context) {
         generalQuestions: config.generalQuestions ?? [],
         computeOutcome: config.computeOutcome,
         bankVersion: snapshot.bankVersion,
+        sendHold: sendHoldReasons({ caseRow, config })[0],
       });
       if (!patchFields) return;
       tools.dispatch({ type: 'case/action-failure-cleared' });

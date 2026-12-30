@@ -25,10 +25,10 @@ test('sectionIds() is the composed set (appeal split into request/review + amend
     'conversation',
     'details',
     'issues',
+    'managerCheck',
     'notes',
     'questions',
     'remediation',
-    'secondReview',
     'summary',
   ]);
   // The pre-amend keys are gone.

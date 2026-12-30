@@ -137,6 +137,8 @@ def synthetic_silver(*, lists: int, cases: int, versions: int) -> pd.DataFrame:
                         "appeals": "[]",
                         "amended_outcome": "",
                         "details": "{}",
+                        "manager_check_required": False,
+                        "manager_check": "",
                     }
                 )
     return pd.DataFrame(rows)

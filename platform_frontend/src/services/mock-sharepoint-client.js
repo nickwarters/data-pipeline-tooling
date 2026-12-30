@@ -715,7 +715,8 @@ function cloneCase(row) {
 }
 
 /**
- * A read copy of a stored row with `overdue` derived. The real client derives
+ * A read copy of a stored row with `overdue` derived and the Manager Check
+ * values filled in. The real client derives
  * the same flag from the row's status and due date on every read, so a fixture
  * that spells one out by hand — or leaves it out — must not change what a page
  * sees. Deliberately applied on the way out only: the flag is derived, never
@@ -725,7 +726,13 @@ function cloneCase(row) {
  * @returns {CaseRow}
  */
 function withDerivedOverdue(row) {
-  return { ...row, overdue: isOverdue(row) };
+  return {
+    ...row,
+    // As the real client reads a row that has no Manager Check values.
+    managerCheckRequired: row.managerCheckRequired === true,
+    managerCheck: row.managerCheck ?? null,
+    overdue: isOverdue(row),
+  };
 }
 
 /**

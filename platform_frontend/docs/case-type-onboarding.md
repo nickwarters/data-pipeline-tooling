@@ -84,7 +84,8 @@ edit does, and a full dev-harness verification tour — see
 
 ## `Cases-{slug}` column schema
 
-Every `Cases-{slug}` list carries the same shared columns; only the typed detail
+Every `Cases-{slug}` list carries the same shared columns, apart from the two
+Manager Check columns marked as such below; otherwise only the typed detail
 columns vary by Case Type. Column names below are the SharePoint **internal
 names** (what OData `$filter`/`$select` use); People columns expose an
 `…Id` field, which is the name to index and filter on.
@@ -139,9 +140,11 @@ lead with an indexed predicate.
 | `Appeals`                                               | Multiple lines of text (JSON blob)                                                    |         | Appeal records; additive, never mutates the frozen Case.                                                                                                                                                                                                                                                                                                        |
 | `AmendedOutcome`                                        | Multiple lines of text (JSON blob)                                                    |         | Case-level Amended Outcome record.                                                                                                                                                                                                                                                                                                                              |
 | `Details`                                               | Multiple lines of text (JSON blob)                                                    |         | Case Details values keyed by the Case Type's `detailFields[].key`; read-only.                                                                                                                                                                                                                                                                                   |
+| `ManagerCheckRequired`                                  | Yes/No                                                                                |         | **Only on lists whose Case Type carries Manager Checks.** Marks a Case that carries one; set where the Case is created, never written by the app. Not indexed: nothing in the browser queries on it alone, and any read that filters by it leads with an already-indexed column, so it can be added to an existing list at any time.                            |
+| `ManagerCheck`                                          | Multiple lines of text (JSON blob)                                                    |         | **Only on lists whose Case Type carries Manager Checks.** The Manager Check as a flat `field key -> string` object; app-written. Must be **plain** text: rich text wraps the JSON in HTML.                                                                                                                                                                      |
 
 The JSON-blob columns (`Answers`, `Conversation`, `Appeals`, `AmendedOutcome`,
-`Details`) are **deliberately not indexed and never queried** — reason-defining
+`Details`, `ManagerCheck`) are **deliberately not indexed and never queried** — reason-defining
 data is hoisted onto the flag/date columns above precisely so live reads never
 have to scan a blob.
 

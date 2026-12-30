@@ -208,6 +208,10 @@
  * access Role is to be resolved live from the directory, since that Role carries
  * `edit` on the Conversation.
  *
+ * `managerCheckRequired` marks a Case that carries a **Manager Check**, set
+ * where the Case is created; the app never writes it. `managerCheck` is what
+ * was recorded, a flat field key to text map, or `null`.
+ *
  * `reviewRequired` is read and written on the row but no longer drives any
  * app behaviour: nothing sets it and nothing filters on it. It stays on the
  * row shape because live list rows still carry stored values from before the
@@ -245,6 +249,8 @@
  * amendedOutcome?: AmendedOutcome | null,
  * appeals?: Appeal[],
  * responsiblePartyManager?: string | null,
+ * managerCheckRequired?: boolean,
+ * managerCheck?: Record<string, string> | null,
  * dueDate?: string | null,
  * relatedDate?: string | null,
  * created?: string,
@@ -604,6 +610,18 @@
  */
 
 /**
+ * A Case Type's `sections` map: for each Section, the settings every Section
+ * takes (`SectionConfig`) plus the ones that Section's own plugin declares.
+ *
+ * @typedef {{
+ *   [S in import('./app-config.js').Section]?: SectionConfig &
+ *     import('./lib/config-options.js').SuppliedOptions<
+ *       Extract<(typeof import('./app-config.js').APP_CONFIG.sectionPlugins)[number], { id: S }> extends { options: infer O } ? O : {}
+ *     >
+ * }} CaseTypeSections
+ */
+
+/**
  * Per-Case-Type appeal flow configuration. `raisedBy` names the role that may
  * raise an Appeal — the **Journey Owner** for Complaints-style journeys,
  * otherwise the **Responsible Party Manager**. Resolution is always Controls,
@@ -687,6 +705,9 @@
  * `selectQuestions` optionally narrows the bank for one Case by its `details`,
  * returning the questions to keep.
  *
+ * Each **Case option** (`config/case-type-options.js`) is a further top-level
+ * key, projected from its declaration.
+ *
  * @typedef {{
  * questions: QuestionDefinition[],
  * computeOutcome: (answers: Record<string, Answer>) => OutcomeResult,
@@ -699,7 +720,7 @@
  * eligibleGroups?: string[],
  * listName?: string,
  * reviewerGroup?: string,
- * sections?: Partial<Record<import('./app-config.js').Section, SectionConfig>>,
+ * sections?: CaseTypeSections,
  * allowBulkOutcome?: boolean,
  * questionGroups?: Record<string, QuestionGroupConfig>,
  * appeal?: AppealConfig,
@@ -714,7 +735,15 @@
  * generalQuestions?: GeneralQuestionField[],
  * generalQuestionsPlacement?: 'before' | 'after',
  * detailFields?: CaseDetailField[]
- * }} CaseTypeConfig
+ * }} CaseTypeFields
+ */
+
+/**
+ * @typedef {CaseTypeFields &
+ *   import('./lib/config-options.js').SuppliedOptions<
+ *     typeof import('./config/case-type-options.js').CASE_TYPE_OPTIONS
+ *   >
+ * } CaseTypeConfig
  */
 
 export {};

@@ -2,7 +2,13 @@
 import './_register-example-review.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { installDom, flush, waitFor, findAllByClass } from './_dom-stub.js';
+import {
+  installDom,
+  flush,
+  waitFor,
+  findAllByClass,
+  findByClass,
+} from './_dom-stub.js';
 import {
   fireEvent,
   getByRole,
@@ -631,8 +637,13 @@ test('route: a person capture field searches, records the person, and closes its
  * @param {(query: string) => Promise<any[]>} searchPeople
  * @param {string} [responsibleParty]
  */
-function renderResponsiblePartyRoute(searchPeople, responsibleParty = '') {
+function renderResponsiblePartyRoute(
+  searchPeople,
+  responsibleParty = '',
+  configOverrides = {}
+) {
   const editableSnapshot = snapshot();
+  Object.assign(editableSnapshot.config, configOverrides);
   // The picker only appears once a failure has been decided as needing
   // remediation, so the Case is put in that state before the tab is opened.
   editableSnapshot.catalogue[0].failureValues = ['No'];
@@ -1194,6 +1205,108 @@ test('route: selecting a party before an Answer becomes passing still clears it'
     [{ type: 'case/responsible-party-cleared' }]
   );
   route.dispose();
+});
+
+test('route: a Party set at creation is read-only and survives withdrawing the last remediation decision', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const route = renderResponsiblePartyRoute(async () => [], 'jsmith', {
+    responsiblePartySetBy: 'creation',
+  });
+  const issuesPanel = () =>
+    queryAllByRole(route.container, 'tabpanel').find(
+      (candidate) => candidate.id === 'case-panel-issues'
+    );
+  const assertReadOnly = () => {
+    const panel = issuesPanel();
+    assert.equal(
+      findByClass(panel, 'cora-responsible-party-value').textContent,
+      'Responsible Party: jsmith'
+    );
+    assert.equal(
+      queryByRole(panel, 'combobox', {
+        name: 'Search people for Responsible Party',
+      }),
+      null
+    );
+    assert.equal(
+      queryByRole(panel, 'button', { name: 'Clear Responsible Party' }),
+      null
+    );
+  };
+  assertReadOnly();
+
+  fireEvent(getByRole(issuesPanel(), 'radio', { name: 'No' }), 'change');
+  assertReadOnly();
+  assert.equal(
+    route.state.routes.caseReview.snapshot?.caseRow?.responsibleParty,
+    'jsmith'
+  );
+  t.mock.timers.tick(1);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(
+    route.patches.flatMap((fields) => Object.keys(fields)),
+    ['answers']
+  );
+  route.dispose();
+});
+
+test('action: a Party set at creation cannot be chosen or cleared', async () => {
+  const log = /** @type {any[]} */ ([]);
+  await withFixtureSections(async () => {
+    const { registerSectionPlugin } =
+      await import('../src/sections/registry.js');
+    registerSectionPlugin(
+      /** @type {any} */ ({
+        id: 'grabsActions',
+        tab: true,
+        tabOrder: 99,
+        defaultLabels: { tab: 'Grabs', heading: 'Grabs' },
+        evaluateAccess: () => 'edit',
+        view: (/** @type {any} */ { actions }) => {
+          log.push(actions);
+          return null;
+        },
+      })
+    );
+    const enqueued = /** @type {string[]} */ ([]);
+    const reviewSnapshot = snapshot();
+    reviewSnapshot.config.responsiblePartySetBy = 'creation';
+    reviewSnapshot.caseRow = {
+      ...reviewSnapshot.caseRow,
+      responsibleParty: 'jsmith',
+    };
+    reviewSnapshot.machine = { canEditIssues: true };
+    reviewSnapshot.access.grabsActions = 'edit';
+    let state = caseReviewReducer(createInitialCaseReviewState(chrome), {
+      type: 'case/load-finished',
+      snapshot: reviewSnapshot,
+    });
+    state = caseReviewReducer(state, {
+      type: 'case/tab-selected',
+      id: 'grabsActions',
+    });
+    const route = renderShippedState(state, {
+      saveQueue: {
+        enqueue: (/** @type {string} */ _id, /** @type {string} */ field) =>
+          enqueued.push(field),
+      },
+    });
+    const actions = log.at(-1);
+    actions.selectResponsibleParty({
+      loginName: 'other',
+      displayName: 'Other Person',
+    });
+    actions.clearResponsibleParty();
+
+    assert.equal(
+      route.state.routes.caseReview.snapshot?.caseRow?.responsibleParty,
+      'jsmith'
+    );
+    assert.deepEqual(enqueued, []);
+    assert.deepEqual(route.actions, []);
+    route.dispose?.();
+  });
 });
 
 test('route: disposal drops a pending Responsible Party search', (t) => {
@@ -5299,6 +5412,7 @@ function everySectionVisibleCase() {
     status: 'Completed',
     completedAt: '2026-05-04',
     notes: 'Reviewer note',
+    managerCheckRequired: true,
     answers: {
       q1: {
         value: 'No',
@@ -5342,11 +5456,6 @@ function everySectionVisibleCase() {
       .map((role) => matrixMode(section, role, row, config))
       .find((mode) => mode !== 'hidden');
   }
-  // Second Review has no access policy yet: it answers `hidden` to everyone by
-  // design, so it cannot be part of a fixture whose point is that every Section
-  // is visible. Dropped by name rather than by filtering the hidden ones out,
-  // which would let a Section that HAS a policy go quiet here.
-  delete access.secondReview;
   return { row, config, catalogue, access };
 }
 
@@ -5371,6 +5480,7 @@ test('a Case Type that renames every Section renames every tab and every heading
       appealRequest: 'Challenge',
       appealReview: 'Challenge Review',
       amendOutcome: 'Correct Outcome',
+      managerCheck: 'Manager review',
     },
   });
 
@@ -5409,6 +5519,7 @@ test('a Case Type that renames every Section renames every tab and every heading
       'Challenge',
       'Challenge Review',
       'Correct Outcome',
+      'Manager review',
     ].sort()
   );
 
@@ -5425,6 +5536,7 @@ test('a Case Type that renames every Section renames every tab and every heading
     'Challenge',
     'Challenge Review',
     'Correct Outcome',
+    'Manager review',
     'Chat',
   ]) {
     assert.ok(
@@ -5827,13 +5939,14 @@ test('section writes: a lifecycle field is refused even when declared, and even 
     // `assignedReviewer` are what `snapshot.machine` and access resolution read
     // from their own load-time copy of the row.
     const { view, actions } = await mountWritingSection(
-      { fields: ['status', 'assignedReviewer'] },
+      { fields: ['status', 'assignedReviewer', 'managerCheckRequired'] },
       { enqueue: (/** @type {any[]} */ ...args) => enqueued.push(args) }
     );
     const before = view.state.routes.caseReview.snapshot.caseRow;
 
     actions().persist('status', 'Completed');
     actions().persist('assignedReviewer', 'someone@example.com');
+    actions().persist('managerCheckRequired', true);
     assert.equal(view.state.routes.caseReview.snapshot.caseRow, before);
     assert.deepEqual(enqueued, []);
 
@@ -5932,6 +6045,101 @@ test('Notes: an edit reaches the SaveQueue through the Section seam, end to end'
     'A reviewer note',
     'and the store moved first, as it always did'
   );
+});
+
+// --- The Manager Check, through the page ---
+
+/**
+ * A Case carrying a Manager Check, mounted with its tab editable.
+ *
+ * @param {{ row?: any, access?: string, allAnswered?: boolean }} [input]
+ */
+function mountManagerCheck({
+  row = {},
+  access = 'edit',
+  allAnswered = false,
+} = {}) {
+  /** @type {any[]} */
+  const enqueued = [];
+  const base = snapshot();
+  const loaded = caseReviewReducer(createInitialCaseReviewState(chrome), {
+    type: 'case/load-finished',
+    snapshot: {
+      ...base,
+      allAnswered,
+      machine: allAnswered
+        ? { roles: ['assignedReviewer'], canComplete: true }
+        : null,
+      caseRow: {
+        ...caseRow,
+        managerCheckRequired: true,
+        responsiblePartyManager: 'user-manager',
+        managerCheck: null,
+        ...row,
+      },
+      access: { ...base.access, summary: 'read-only', managerCheck: access },
+    },
+  });
+  const view = renderShippedState(loaded, {
+    saveQueue: {
+      subscribeStatus: () => () => {},
+      enqueue: (/** @type {any[]} */ ...args) => enqueued.push(args),
+    },
+  });
+  /** @param {string} tag @param {string} value */
+  const edit = (tag, value) => {
+    const panel = findByClass(view.container, 'cora-manager-check');
+    const control = getByTag(panel, tag);
+    control.value = value;
+    fireEvent(control, 'change');
+  };
+  const completeButton = () => findByClass(view.container, 'cora-complete-btn');
+  return { view, enqueued, edit, completeButton };
+}
+
+test('Manager Check: a first edit writes the blob to the store and enqueues that column', () => {
+  const { view, enqueued, edit } = mountManagerCheck();
+
+  edit('select', 'Met');
+
+  assert.deepEqual(view.state.routes.caseReview.snapshot.caseRow.managerCheck, {
+    result: 'Met',
+  });
+  assert.deepEqual(enqueued, [['c1', 'managerCheck', { result: 'Met' }]]);
+});
+
+test('Manager Check: a later edit enqueues the merged values', () => {
+  const { enqueued, edit } = mountManagerCheck();
+
+  edit('select', 'Met');
+  edit('textarea', 'Held a one to one');
+
+  assert.deepEqual(enqueued.at(-1), [
+    'c1',
+    'managerCheck',
+    { result: 'Met', rationale: 'Held a one to one' },
+  ]);
+});
+
+test('Manager Check: a viewer who may not edit has no control to write with', () => {
+  const { view, enqueued } = mountManagerCheck({ access: 'read-only' });
+  const panel = findByClass(view.container, 'cora-manager-check');
+
+  assert.equal(queryAllByTag(panel, 'select').length, 0);
+  assert.equal(queryAllByTag(panel, 'textarea').length, 0);
+  assert.deepEqual(enqueued, []);
+});
+
+test('Manager Check: filling the form releases the completion button without a reload', () => {
+  const { edit, completeButton } = mountManagerCheck({ allAnswered: true });
+  assert.equal(completeButton().disabled, true);
+  assert.match(completeButton().title, /Manager Check tab/);
+
+  edit('select', 'Met');
+  assert.equal(completeButton().disabled, true);
+  edit('textarea', 'Held a one to one');
+
+  assert.equal(completeButton().disabled, false);
 });
 
 // --- writes the queue gave up on ---

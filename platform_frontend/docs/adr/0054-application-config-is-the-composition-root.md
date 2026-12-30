@@ -100,6 +100,9 @@ the type union. So `CaseTypeConfig.sections` stays
 `Partial<Record<Section, SectionConfig>>` and a mistyped key remains a `tsc`
 error. That is the property the second-registry alternative could not provide.
 
+_30 December 2026: the `secondReview` stub named here has been replaced by the
+**Manager Check** Section ([ADR-0061](./0061-manager-check-is-a-section-on-the-case-row.md))._
+
 ### The import cycle disappears by construction
 
 Today the graph runs `services/section-access.js → sections/registry.js →

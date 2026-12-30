@@ -9,6 +9,7 @@ import {
   checkRouteTable,
   literalPathOf,
 } from '../scripts/verify-config.js';
+import { CASE_TYPE_OPTIONS } from '../src/config/case-type-options.js';
 import { CASE_TYPES } from '../case-types/manifest.js';
 import { routeTable } from '../src/setup/register-routes.js';
 import { exportQuestions } from '../src/lib/bank-version.js';
@@ -1561,4 +1562,89 @@ test('checkCaptureGroups accepts a well-formed intra-group showWhen', async () =
     },
   ]);
   assert.deepEqual(failures, [], joined(failures));
+});
+
+test('checkCaseTypes fails a Section option nothing declares', async () => {
+  for (const [section, key] of [
+    ['summary', 'outcomesFor'],
+    ['notes', 'allowMessagesWhen'],
+    ['issues', 'outcomeFor'],
+  ]) {
+    const failures = await checkCaseTypes({
+      caseTypes: [
+        demoEntry(
+          demoConfig({
+            sections: { summary: {}, [section]: { [key]: ['controls'] } },
+          })
+        ),
+      ],
+    });
+
+    assert.equal(failures.length, 1, joined(failures));
+    assert.match(failures[0].message, /unknown option/);
+    assert.match(
+      failures[0].message,
+      new RegExp(`sections\\.${section}\\.${key}`)
+    );
+  }
+});
+
+test('checkCaseTypes holds a declared Section option to its allowed values', async () => {
+  for (const [section, key] of [
+    ['summary', 'outcomeFor'],
+    ['issues', 'answersFor'],
+  ]) {
+    for (const value of [['auditor'], 'controls']) {
+      const failures = await checkCaseTypes({
+        caseTypes: [
+          demoEntry(
+            demoConfig({
+              sections: { summary: {}, [section]: { [key]: value } },
+            })
+          ),
+        ],
+      });
+
+      assert.equal(failures.length, 1, joined(failures));
+      assert.match(
+        failures[0].message,
+        new RegExp(`sections\\.${section}\\.${key}`)
+      );
+    }
+
+    assert.deepEqual(
+      await checkCaseTypes({
+        caseTypes: [
+          demoEntry(
+            demoConfig({
+              sections: { summary: {}, [section]: { [key]: ['controls'] } },
+            })
+          ),
+        ],
+      }),
+      []
+    );
+  }
+});
+
+test('checkCaseTypes holds a Case option to its allowed values', async () => {
+  for (const [key, option] of Object.entries(CASE_TYPE_OPTIONS)) {
+    const failures = await checkCaseTypes({
+      caseTypes: [demoEntry(demoConfig({ [key]: 'nobody' }))],
+    });
+
+    assert.equal(failures.length, 1, joined(failures));
+    assert.match(failures[0].message, /Case Type "demo"/);
+    assert.ok(failures[0].message.includes(`\`${key}\``));
+    assert.match(failures[0].message, /must be one of/);
+
+    for (const value of option.values) {
+      assert.deepEqual(
+        await checkCaseTypes({
+          caseTypes: [demoEntry(demoConfig({ [key]: value }))],
+        }),
+        []
+      );
+    }
+  }
 });

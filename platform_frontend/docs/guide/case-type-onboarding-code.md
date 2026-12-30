@@ -359,7 +359,10 @@ What each field does, and how to choose its value:
   `reviewer` or `responsibleParty` side that may send the first Message. After
   that first Message, the other side may reply. Omitting `initiatedBy` is
   neutral: either side may send the first Message. A terminal Case (`Completed` or
-  `Void`) closes the thread for everyone regardless of either gate. The set
+  `Void`) closes the thread for everyone regardless of either gate. Listing a
+  status a Case holds before it is Reportable in `allowMessagesWhen` also shows
+  the Responsible Party and their Manager a Summary with Case Details only; an
+  omitted list does not. The set
   above is the current standard full set — start from it and remove what the
   type genuinely doesn't need.
 

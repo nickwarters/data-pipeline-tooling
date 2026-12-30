@@ -60,6 +60,10 @@ the tenant's behaviour, not this feed's.
 `CASE_LISTS` entry per provisioned list: its Case Type slug, its list name, that
 site, and the list's **GUID** from its own settings page.
 
+A list that carries Manager Checks also needs `has_manager_check=True`, with
+both columns provisioned first — see
+[Manager Check columns](data-dictionary-sharepoint-cases.md#manager-check-columns).
+
 Neither can be copied from the review application: it derives its site from the
 page it is served from and addresses lists by title, so the GUIDs exist nowhere
 in this repository or the frontend.

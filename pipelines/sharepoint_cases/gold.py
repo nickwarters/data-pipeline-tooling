@@ -74,6 +74,7 @@ GOLD_TABLES = (
     "conversation_message",
     "appeal",
     "case_detail",
+    "manager_check_field",
     "case_counts_current",
     "case_age_buckets_current",
     "case_age_from_assigned_buckets_current",
@@ -94,6 +95,7 @@ DETAIL_GRAIN: dict[str, tuple[str, ...]] = {
     "conversation_message": (CASE_ID_COLUMN, "seq"),
     "appeal": (CASE_ID_COLUMN, "appeal_id"),
     "case_detail": (CASE_ID_COLUMN, "field_key"),
+    "manager_check_field": (CASE_ID_COLUMN, "field_key"),
 }
 
 # The Detail Tables that actually publish today, derived from GOLD_TABLES so
@@ -128,15 +130,21 @@ AMENDED_OUTCOME_FIELDS = {
     "fromAppealId": "amended_from_appeal_id",
 }
 
-# The four blob columns whose data now lives in a Detail Table, dropped from
+# The five blob columns whose data now lives in a Detail Table, dropped from
 # case_current rather than republished: a consumer reading the same data two
 # ways -- an unnormalised text blob beside the typed table built from it -- is
 # exactly the duplication the normalisation removes, and the blob is the arm no
 # schema enforcement, value rule or grain validation can say anything about.
-# The fifth blob, amended_outcome, is consumed by its flatten below. Silver
-# keeps all five as landed text: it is the faithful observation history, and
+# The sixth blob, amended_outcome, is consumed by its flatten below. Silver
+# keeps all six as landed text: it is the faithful observation history, and
 # the only place a malformed blob is recoverable.
-DETAIL_BLOB_COLUMNS = ("answers", "conversation", "appeals", "details")
+DETAIL_BLOB_COLUMNS = (
+    "answers",
+    "conversation",
+    "appeals",
+    "details",
+    "manager_check",
+)
 
 AS_OF_COLUMN = "as_of_utc"
 # The pair a Detail row's semi-join keys on.
@@ -509,7 +517,7 @@ def to_gold_case_current(
     keeps every blob as landed text -- the faithful observation history, and
     the only place a malformed blob is recoverable. So ``case_current`` derives
     the ``AMENDED_OUTCOME_FIELDS`` columns no silver row carries, exactly as
-    the Detail Tables derive typed rows from the other four blobs -- this blob
+    the Detail Tables derive typed rows from the other five blobs -- this blob
     is 1:1 with the Case, so its normalised home is columns on the Case row
     rather than a one-row-per-Case table wearing a join. Flattened after the
     reduction, so only each Case's winning blob is ever parsed -- and a
@@ -532,7 +540,7 @@ def to_gold_case_current(
     )
     data = transform(latest_case_version, data, name=f"{at}:latest-version")
     # The flatten consumes amended_outcome (drop is the default); the other
-    # four blobs are dropped explicitly -- see DETAIL_BLOB_COLUMNS.
+    # five blobs are dropped explicitly -- see DETAIL_BLOB_COLUMNS.
     data = transform(
         FlattenJsonObject(column="amended_outcome", fields=AMENDED_OUTCOME_FIELDS),
         data,

@@ -44,7 +44,9 @@
     "Conversation": "[{\"author\":{\"loginName\":\"a.khan\",\"displayName\":\"Amira Khan\"},\"timestamp\":\"2026-08-04T16:02:00Z\",\"body\":\"Please confirm the call date.\"},{\"author\":{\"loginName\":\"b.okafor\",\"displayName\":\"Bola Okafor\"},\"timestamp\":\"2026-08-04T18:47:12.000Z\",\"body\":\"Confirmed -- the call was on the 30th.\"}]",
     "Appeals": "[]",
     "AmendedOutcome": null,
-    "Details": "{\"complaintRef\":\"CMP-000101\",\"customerName\":\"Priya Shah\",\"complaintDate\":\"2026-06-18\"}"
+    "Details": "{\"complaintRef\":\"CMP-000101\",\"customerName\":\"Priya Shah\",\"complaintDate\":\"2026-06-18\"}",
+    "ManagerCheckRequired": false,
+    "ManagerCheck": null
   },
   {
     "Id": 102,
@@ -91,7 +93,9 @@
     "Conversation": "[]",
     "Appeals": "[]",
     "AmendedOutcome": null,
-    "Details": "{\"complaintRef\":\"CMP-000102\",\"customerName\":\"Noah Bennett\",\"complaintDate\":\"2026-06-25\"}"
+    "Details": "{\"complaintRef\":\"CMP-000102\",\"customerName\":\"Noah Bennett\",\"complaintDate\":\"2026-06-25\"}",
+    "ManagerCheckRequired": true,
+    "ManagerCheck": null
   },
   {
     "Id": 103,
@@ -135,6 +139,8 @@
     "Conversation": "[]",
     "Appeals": "[]",
     "AmendedOutcome": null,
-    "Details": "{}"
+    "Details": "{}",
+    "ManagerCheckRequired": false,
+    "ManagerCheck": null
   }
 ]

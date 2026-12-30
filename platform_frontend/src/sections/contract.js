@@ -10,6 +10,7 @@
  * @typedef {import('../services/permissions.js').Capabilities} Capabilities
  * @typedef {import('../pages/cora-case-review/section-panels.js').PanelContext} PanelContext
  * @typedef {import('../pages/cora-case-review/summary-view.js').SummaryBlockProps} SummaryBlockProps
+ * @typedef {import('../lib/config-options.js').Option} Option
  */
 
 /**
@@ -26,10 +27,30 @@
  *   roles: Role[],
  *   capabilities?: Capabilities,
  *   sectionConfig?: any,
+ *   options?: Record<string, any>,
  *   catalogue?: QuestionDefinition[],
  *   config?: CaseTypeConfig,
  * }) => Mode} evaluateAccess
  * @property {(panelContext: PanelContext) => Node | Node[] | null} view
+ * @property {Readonly<Record<string, Option>>} [options]
+ *   Optional. The settings a Case Type may give this Section under
+ *   `sections.<id>`, each declared once with the values it allows. The verify
+ *   gate checks what a Case Type supplies against these, and `evaluateAccess`
+ *   is handed them resolved, as `options`.
+ *
+ *   **The Section declares; the Case Type only selects.** What a value does is
+ *   this Section's code. A setting nothing declares is refused by the gate.
+ * @property {(ctx: {
+ *   caseRow: CaseRow,
+ *   config?: CaseTypeConfig,
+ * }) => string | null} [sendGate]
+ *   Optional. Why this Section holds Send Actions / Complete Case, in words the
+ *   Reviewer can act on, or `null` when it holds nothing. A Section declaring
+ *   none never holds a Case.
+ *
+ *   Asked only for a Section the Case Type enables, and of the Case Row the
+ *   store holds now, so filling in what was missing releases the hold without
+ *   a reload. It does not hold the final close of sent actions.
  * @property {{ fields?: readonly string[], blobs?: readonly string[] }} [writes]
  *   Optional. The Case Row columns this Section may persist: `fields` for
  *   plain values, `blobs` for JSON-object columns it merges keys into. A
@@ -83,8 +104,9 @@
  *
  *   Handed the same props the Summary itself renders from, plus `heading`: the
  *   Case Type's override for this Section if it declares one, otherwise the
- *   Section's own `defaultLabels.heading`. Resolved by the caller so a block
- *   never has to name its own id to look its copy up.
+ *   Section's own `defaultLabels.heading` — and `options`, this Section's
+ *   resolved `options`, with the viewer's `roles`. All are resolved by the
+ *   caller so a block never has to name its own id to look them up.
  */
 
 export {};

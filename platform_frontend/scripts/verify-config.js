@@ -22,6 +22,8 @@ import {
   showWhenReferences,
 } from '../src/evaluators/applicability-evaluator.js';
 import { validateCaptureGroups } from '../src/evaluators/issue-capture.js';
+import { checkOption } from '../src/lib/config-options.js';
+import { CASE_TYPE_OPTIONS } from '../src/config/case-type-options.js';
 import { captureFieldTypeNames } from '../src/capture-fields/registry.js';
 import { APP_CONFIG } from '../src/app-config.js';
 import { ROLES } from '../src/services/section-access.js';
@@ -211,6 +213,7 @@ export async function checkCaseTypes(options = {}) {
 
     failures.push(...checkCaptureGroups(entry.slug, file, config));
     failures.push(...checkQuestions(entry.slug, file, config));
+    failures.push(...checkCaseOptions(entry.slug, file, config));
     failures.push(...checkSections(entry.slug, file, config));
     failures.push(...checkQuestionGroups(entry.slug, file, config));
     failures.push(...checkRemediationStatuses(entry.slug, file, config));
@@ -671,6 +674,14 @@ function ignoredSiblingKeys(cond) {
   return offenders;
 }
 
+/** Keys that would declare what a Section may persist. */
+const SECTION_WRITE_KEYS = [
+  'editableFields',
+  'writes',
+  'writableFields',
+  'fields',
+];
+
 /**
  * A Case Type trying to say which Case Row fields a Section may write.
  *
@@ -691,12 +702,11 @@ function ignoredSiblingKeys(cond) {
  * @returns {Failure[]}
  */
 function sectionWriteDeclarations(slug, sections, fail) {
-  const WRITE_KEYS = ['editableFields', 'writes', 'writableFields', 'fields'];
   /** @type {Failure[]} */
   const failures = [];
   for (const [section, sectionConfig] of Object.entries(sections ?? {})) {
     if (!sectionConfig || typeof sectionConfig !== 'object') continue;
-    for (const key of WRITE_KEYS) {
+    for (const key of SECTION_WRITE_KEYS) {
       if (!Object.hasOwn(sectionConfig, key)) continue;
       failures.push(
         fail(
@@ -706,6 +716,82 @@ function sectionWriteDeclarations(slug, sections, fail) {
     }
   }
   return failures;
+}
+
+/**
+ * The `sections.<id>` settings that have not yet been moved onto a declaration
+ * on the Section's plugin, so their checks are still written by hand here. `*`
+ * is any Section. This list only shrinks: a new setting is declared on its
+ * plugin instead.
+ *
+ * @type {Readonly<Record<string, readonly string[]>>}
+ */
+const HAND_BUILT_SECTION_KEYS = {
+  '*': ['showInSummary'],
+  conversation: ['allowMessagesWhen', 'initiatedBy'],
+};
+
+/**
+ * Hold what a Case Type supplies for each Case option to its declaration.
+ *
+ * @param {string} slug
+ * @param {string} file
+ * @param {any} config
+ * @returns {Failure[]}
+ */
+function checkCaseOptions(slug, file, config) {
+  return Object.entries(CASE_TYPE_OPTIONS).flatMap(([key, option]) => {
+    const value = config?.[key];
+    const reason = value === undefined ? null : checkOption(option, value);
+    return reason
+      ? [
+          {
+            kind: /** @type {const} */ ('case-type'),
+            file,
+            message: `Case Type "${slug}": \`${key}\` ${reason}`,
+          },
+        ]
+      : [];
+  });
+}
+
+/**
+ * Hold what a Case Type supplies for one Section to the options its plugin
+ * declares. A key that is neither declared nor hand-built is a setting nothing
+ * reads, which without this would look exactly like one that works.
+ *
+ * Keys another rule already refuses with a better reason are left to it.
+ *
+ * @param {string} slug
+ * @param {string} section
+ * @param {any} supplied
+ * @param {(message: string) => Failure} fail
+ * @returns {Failure[]}
+ */
+function sectionOptionFailures(slug, section, supplied, fail) {
+  if (!supplied || typeof supplied !== 'object') return [];
+  /** @type {Readonly<Record<string, import('../src/lib/config-options.js').Option>>} */
+  const declared =
+    /** @type {readonly import('../src/sections/contract.js').SectionPlugin[]} */ (
+      APP_CONFIG.sectionPlugins
+    ).find((plugin) => plugin.id === section)?.options ?? {};
+  return Object.entries(supplied).flatMap(([key, value]) => {
+    const where = `Case Type "${slug}": \`sections.${section}.${key}\``;
+    if (Object.hasOwn(declared, key)) {
+      const reason =
+        value === undefined ? null : checkOption(declared[key], value);
+      return reason ? [fail(`${where} ${reason}`)] : [];
+    }
+    const handledElsewhere =
+      HAND_BUILT_SECTION_KEYS['*'].includes(key) ||
+      HAND_BUILT_SECTION_KEYS[section]?.includes(key) ||
+      // Refused wherever it is misplaced, by the Conversation rule.
+      key === 'initiatedBy' ||
+      SECTION_WRITE_KEYS.includes(key);
+    return handledElsewhere
+      ? []
+      : [fail(`${where} is an unknown option on that Section`)];
+  });
 }
 
 /**
@@ -790,7 +876,7 @@ function checkSections(slug, file, config) {
             )
           );
         }
-        return failures;
+        return failures.concat(sectionOptionFailures(slug, key, value, fail));
       }
     )
   );

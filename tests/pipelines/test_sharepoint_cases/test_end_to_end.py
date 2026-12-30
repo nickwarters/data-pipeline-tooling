@@ -204,6 +204,20 @@ def test_a_quiet_first_window_still_types_the_columns_it_creates(base_dir):
     assert isinstance(landed_ids[0], int)
 
 
+def test_the_bundled_sample_covers_every_manager_check_state(base_dir):
+    run(RunContext(base_dir=base_dir, pipeline=FEED_NAME), client=LocalJsonListClient())
+
+    med = medallion(StoreRegistry(base_dir), FEED_NAME)
+    cases = {
+        row["source_item_id"]: row["manager_check_required"]
+        for row in read_rows(med.gold, "case_current")
+    }
+    assert cases == {"101": 0, "102": 1, "103": 0, "104": 1, "105": 0}
+    [first, second] = read_rows(med.gold, "manager_check_field")
+    assert {first["source_item_id"], second["source_item_id"]} == {"104"}
+    assert {first["field_key"], second["field_key"]} == {"result", "rationale"}
+
+
 def test_a_quiet_window_still_runs_and_records_every_step(base_dir):
     # A quiet poll is not a different pipeline: an operator reading the run log
     # still sees every step, against every table, with zero rows -- and the same

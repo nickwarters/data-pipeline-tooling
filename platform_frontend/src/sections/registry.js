@@ -8,8 +8,10 @@
  * Section and a built-in one are the same kind of thing — there is no
  * framework list for one of them to be missing from.
  *
- * Nothing is imported here at runtime, deliberately.
+ * No plugin and no config is imported here, deliberately.
  */
+
+import { resolveOptions } from '../lib/config-options.js';
 
 /**
  * @typedef {import('./contract.js').SectionPlugin} SectionPlugin
@@ -141,6 +143,7 @@ export function evaluateSectionsAccess({
       roles,
       capabilities,
       sectionConfig,
+      options: sectionOptionsFor(config, plugin.id),
       catalogue,
       config,
     });
@@ -208,6 +211,34 @@ export function defaultSectionLabels() {
 }
 
 /**
+ * Whether a Case Type enables a Section. Its `sections` map is an allow-list,
+ * and a Case Type declaring none enables every Section.
+ *
+ * @param {CaseTypeConfig | undefined} config
+ * @param {string} id
+ * @returns {boolean}
+ */
+export function isSectionEnabled(config, id) {
+  return !config?.sections || id in config.sections;
+}
+
+/**
+ * Why the Case's Sections hold Send Actions / Complete Case: one reason per
+ * enabled Section that holds it, in tab order. Empty when none does.
+ *
+ * @param {object} params
+ * @param {CaseRow} params.caseRow
+ * @param {CaseTypeConfig} [params.config]
+ * @returns {string[]}
+ */
+export function sendHoldReasons({ caseRow, config }) {
+  return getSectionPlugins()
+    .filter((plugin) => isSectionEnabled(config, plugin.id))
+    .sort((a, b) => a.tabOrder - b.tabOrder)
+    .flatMap((plugin) => plugin.sendGate?.({ caseRow, config }) ?? []);
+}
+
+/**
  * A Case Type's configuration for one Section, if it declares one.
  *
  * The cast widens the config map rather than narrowing the id, which is the
@@ -226,4 +257,19 @@ export function sectionConfigFor(config, id) {
       config?.sections
     );
   return sections?.[id];
+}
+
+/**
+ * A Section's declared options, resolved against what a Case Type supplied for
+ * it. Empty for a Section that declares none.
+ *
+ * @param {CaseTypeConfig | undefined} config
+ * @param {string} id
+ * @returns {Record<string, any>}
+ */
+export function sectionOptionsFor(config, id) {
+  return resolveOptions(
+    getSectionPlugin(id)?.options ?? {},
+    sectionConfigFor(config, id)
+  );
 }

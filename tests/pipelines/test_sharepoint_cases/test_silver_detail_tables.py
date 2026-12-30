@@ -1,10 +1,10 @@
 """The Detail Table explodes: one silver observation's JSON blobs fanned out
 into one row per question / capture field / message / appeal / detail.
 
-Six tables, one shape of test: drive the builder over a single ``version()``
+Seven tables, one shape of test: drive the builder over a single ``version()``
 whose blob a test names, and read what it would have written. ``exploded()``
 owns the wiring so each test is its blob and its claim, and
-``assert_carries_the_five_stamps`` owns the rule every one of the six shares —
+``assert_carries_the_five_stamps`` owns the rule every one of the seven shares —
 a child row is exactly its declared columns, stamped with the parent
 observation it came from.
 """
@@ -27,6 +27,7 @@ from pipelines.sharepoint_cases.pipeline import (
     to_silver_case_detail,
     to_silver_conversation_message,
     to_silver_general_answer,
+    to_silver_manager_check_field,
 )
 from pipelines.sharepoint_cases.schema import (
     DETAIL_ID_VARS,
@@ -37,6 +38,7 @@ from pipelines.sharepoint_cases.schema import (
     CaseList,
     ConversationMessageRow,
     GeneralAnswerRow,
+    ManagerCheckFieldRow,
 )
 from tests._sharepoint_cases_fixtures import COMPLAINTS, appeal, version
 from tests.framework_testing import (
@@ -86,6 +88,9 @@ silver_conversation_messages = partial(
 )
 silver_appeals = partial(exploded, to_silver_appeal, "appeals")
 silver_case_details = partial(exploded, to_silver_case_detail, "details")
+silver_manager_check_fields = partial(
+    exploded, to_silver_manager_check_field, "manager_check"
+)
 
 
 # What ``version()``'s defaults say about the observation every child came from:
@@ -103,7 +108,7 @@ STAMPS = {
 def assert_carries_the_five_stamps(rows: list[dict], row_type: type) -> None:
     """Every row is exactly ``row_type``'s columns, stamped with its parent.
 
-    The six Detail Tables differ in what they explode, not in how a child is
+    The seven Detail Tables differ in what they explode, not in how a child is
     tied back to its Case version -- so the rule is stated here once and each
     table's test names only the shape it is proving.
     """
@@ -493,3 +498,23 @@ def test_a_json_null_detail_value_lands_as_a_null_not_the_text_null():
     [row] = silver_case_details(json.dumps({"k": None}))
 
     assert row["value_text"] is None
+
+
+# --- manager_check_field -----------------------------------------------------------
+
+
+def test_a_manager_check_map_becomes_one_row_per_field():
+    rows = silver_manager_check_fields(
+        json.dumps({"result": "Met", "rationale": "Coaching was recorded."})
+    )
+
+    assert {row["field_key"]: row["value_text"] for row in rows} == {
+        "result": "Met",
+        "rationale": "Coaching was recorded.",
+    }
+    assert_carries_the_five_stamps(rows, ManagerCheckFieldRow)
+
+
+@pytest.mark.parametrize("blob", [None, "", "{}"])
+def test_a_case_with_no_manager_check_yields_no_rows(blob):
+    assert silver_manager_check_fields(blob) == []

@@ -32,6 +32,8 @@ import {
   summaryBlockIds,
   showInSummaryDefaultOf,
   sectionConfigFor,
+  isSectionEnabled,
+  sectionOptionsFor,
 } from '../sections/registry.js';
 
 /** @typedef {import('../app-config.js').Section} Section */
@@ -142,6 +144,19 @@ export const READ_THROUGH_SUMMARY = Object.freeze(
 );
 
 /**
+ * Whether something a Case Type may narrow to certain roles is drawn for this
+ * viewer. No list means everyone; a list means a viewer holding any of its
+ * roles.
+ *
+ * @param {readonly Role[] | undefined} audience
+ * @param {readonly Role[]} [roles]
+ * @returns {boolean}
+ */
+export function isForViewer(audience, roles = []) {
+  return !audience || roles.some((role) => audience.includes(role));
+}
+
+/**
  * Whether a Section should be rendered in the Summary view for the given viewer.
  *
  * @param {string} section
@@ -150,10 +165,9 @@ export const READ_THROUGH_SUMMARY = Object.freeze(
  * @returns {boolean}
  */
 export function showInSummary(section, caseTypeConfig, roles = []) {
-  const sections = caseTypeConfig?.sections;
-  if (sections && !(section in sections)) return false;
+  if (!isSectionEnabled(caseTypeConfig, section)) return false;
   const explicit = sectionConfigFor(caseTypeConfig, section)?.showInSummary;
-  if (Array.isArray(explicit)) return roles.some((r) => explicit.includes(r));
+  if (Array.isArray(explicit)) return isForViewer(explicit, roles);
   if (explicit !== undefined) return explicit;
   return showInSummaryDefaultOf(section);
 }
@@ -211,7 +225,7 @@ export function evaluateAccess(
     if (section === 'appealRequest') return 'hidden';
     if (section === 'appealReview') return 'hidden';
   }
-  if (caseTypeConfig?.sections && !(section in caseTypeConfig.sections)) {
+  if (!isSectionEnabled(caseTypeConfig, section)) {
     return 'hidden';
   }
   const plugin = getSectionPlugin(section);
@@ -221,6 +235,7 @@ export function evaluateAccess(
       roles,
       capabilities,
       sectionConfig: sectionConfigFor(caseTypeConfig, section),
+      options: sectionOptionsFor(caseTypeConfig, section),
       catalogue,
       config: caseTypeConfig,
     });

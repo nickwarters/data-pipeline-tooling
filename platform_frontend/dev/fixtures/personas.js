@@ -53,7 +53,8 @@ export const personas = {
     displayName: 'Morgan Manager',
     groups: ['Reviewer Managers'],
   },
-  // The line manager of `responsible-party`, named on complaints-case-5. The
+  // The line manager of `responsible-party`, named on complaints-case-5 and the
+  // Manager Check Cases. The
   // Section role is resolved from that Case row field rather than the group, so
   // this persona only holds it on Cases that name them.
   'responsible-party-manager': {

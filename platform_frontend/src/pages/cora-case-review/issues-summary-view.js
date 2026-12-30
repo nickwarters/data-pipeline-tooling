@@ -4,11 +4,16 @@ import { buildSummaryModel } from '../../evaluators/summary-model.js';
 import { CaptureGroups } from '../../components/sections/cora-capture-groups.js';
 import { categoryEyebrow } from './summary-view.js';
 
+/** @typedef {import('./summary-view.js').SummaryBlockProps & { showAnswers?: boolean }} IssuesSummaryProps */
+
 /**
  * The **Issues** Summary block: failed Answers with their configured
  * Remediation Actions and captured Issue detail.
  *
- * @param {import('./summary-view.js').SummaryBlockProps} props
+ * The Answer given is left out only when `showAnswers` is `false`; the rest of
+ * each failure is listed either way.
+ *
+ * @param {IssuesSummaryProps} props
  * @returns {HTMLElement}
  */
 export function issuesSummaryView(props) {
@@ -29,7 +34,7 @@ export function issuesSummaryView(props) {
 }
 
 /**
- * @param {import('./summary-view.js').SummaryBlockProps} props
+ * @param {IssuesSummaryProps} props
  * @param {import('../../evaluators/summary-model.js').SummaryFailure} failure
  * @returns {HTMLElement}
  */
@@ -42,11 +47,13 @@ function renderFailure(props, failure) {
       ? h('p', { className: 'cora-remediation-group' }, failure.questionGroup)
       : null,
     h('p', { className: 'cora-remediation-question' }, failure.text),
-    h(
-      'p',
-      { className: 'cora-remediation-answer' },
-      `Answer: ${failure.answer}`
-    ),
+    props.showAnswers === false
+      ? null
+      : h(
+          'p',
+          { className: 'cora-remediation-answer' },
+          `Answer: ${failure.answer}`
+        ),
     failure.actions.length
       ? h('ul', {}, ...failure.actions.map((text) => h('li', {}, text)))
       : null,

@@ -8,10 +8,15 @@ built from.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pandas as pd
 import pytest
 
+from framework.run import RunContext
 from pipelines.sharepoint_cases.pipeline import (
+    FEED_NAME,
+    MANAGER_CHECK_COLUMNS,
     PERSON_SUBFIELDS,
     RAW_FEED_COLUMNS,
     RENAME,
@@ -25,10 +30,18 @@ from tests._sharepoint_cases_fixtures import (
     item,
     items,
     landed,
+    run,
     source_reader,
 )
-from tests.framework_testing import RecordingWriter, rows_of
+from tests.framework_testing import (
+    RecordingRunLog,
+    RecordingWriter,
+    read_rows,
+    rows_of,
+)
 from tools.integrations.sharepoint_rest import SharePointFeedError
+from tools.medallion import medallion
+from tools.store import StoreRegistry
 
 # Every flattened Person column raw stores, as (person, sub-field) pairs --
 # derived from the declaration so a sixth Person or a second sub-field is
@@ -189,3 +202,74 @@ def test_a_populated_response_missing_a_stored_column_is_refused():
 
     with pytest.raises(SharePointFeedError, match="Status"):
         to_raw(source_reader(client), RecordingWriter(), COMPLAINTS)
+
+
+# --- the Manager Check columns, declared per list ----------------------------
+
+CARRIES_MANAGER_CHECK = replace(COMPLAINTS, has_manager_check=True)
+
+
+def item_without(*columns: str) -> dict[str, object]:
+    row = item()
+    for column in columns:
+        del row[column]
+    return row
+
+
+def test_an_undeclared_list_without_the_manager_check_columns_lands_nulls(base_dir):
+    run_log = RecordingRunLog()
+    client = FakeListClient(items(item_without(*MANAGER_CHECK_COLUMNS)))
+
+    run(
+        RunContext(base_dir=base_dir, pipeline=FEED_NAME, run_log=run_log),
+        client=client,
+    )
+
+    med = medallion(StoreRegistry(base_dir), FEED_NAME)
+    [case] = read_rows(med.gold, "case_current")
+    assert case["manager_check_required"] is None
+    assert read_rows(med.silver, "case_version")[0]["manager_check"] is None
+    assert read_rows(med.gold, "manager_check_field") == []
+    assert run_log.records
+    assert {record["status"] for record in run_log.records} == {"ok"}
+    assert run_log.warn_hits == []
+
+
+def test_an_undeclared_list_keeps_what_its_response_does_carry():
+    client = FakeListClient(items(item(ManagerCheckRequired=True)))
+
+    [row] = landed(client)
+
+    assert row["ManagerCheckRequired"] is True
+
+
+@pytest.mark.parametrize(
+    "absent",
+    [
+        pytest.param(MANAGER_CHECK_COLUMNS, id="both"),
+        *(pytest.param((column,), id=column) for column in MANAGER_CHECK_COLUMNS),
+    ],
+)
+def test_a_declared_list_without_a_manager_check_column_is_refused(absent):
+    client = FakeListClient(items(item_without(*absent)))
+
+    with pytest.raises(SharePointFeedError, match=f"without {', '.join(absent)}:"):
+        landed(client, CARRIES_MANAGER_CHECK)
+
+
+def test_a_declared_list_lands_the_manager_check_typed_and_exploded(base_dir):
+    client = FakeListClient(
+        items(item(ManagerCheckRequired=True, ManagerCheck='{"result":"Met"}'))
+    )
+
+    run(
+        RunContext(base_dir=base_dir, pipeline=FEED_NAME),
+        client=client,
+        case_lists=(CARRIES_MANAGER_CHECK,),
+    )
+
+    med = medallion(StoreRegistry(base_dir), FEED_NAME)
+    [case] = read_rows(med.gold, "case_current")
+    assert case["manager_check_required"] == 1
+    [row] = read_rows(med.gold, "manager_check_field")
+    assert (row["field_key"], row["value_text"]) == ("result", "Met")

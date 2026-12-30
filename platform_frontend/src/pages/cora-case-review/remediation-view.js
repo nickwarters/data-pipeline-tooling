@@ -29,6 +29,8 @@ import { normaliseConfiguredActions } from '../../evaluators/configured-outcome.
  *   Whether the viewer may edit what this tab records — the capture fields, the
  *   remediation decision and its actions, and the Responsible Party. One flag,
  *   because they are one permission.
+ * @property {boolean} [responsiblePartySetAtCreation] The Case arrives with its
+ *   Responsible Party, so the field only ever reads it back.
  * @property {(party: Party) => void} dispatchResponsibleParty
  * @property {() => void} dispatchResponsiblePartyClear
  * @property {(query: string) => void} dispatchResponsiblePartySearch
@@ -102,13 +104,17 @@ export function RemediationSection(props) {
  * swap one person for another. Clearing leaves the field asking for a Party,
  * because the remediation that needs one is still required.
  *
+ * Where the Party is set at Case creation none of that applies: nobody in the
+ * app chooses or withdraws it, so it reads back as text to every viewer, with
+ * remediation required or not.
+ *
  * @param {RemediationSectionProps} props
  * @returns {Node | null}
  */
 export function ResponsiblePartyField(props) {
   const current = props.responsibleParty;
 
-  if (!props.canEditIssues) {
+  if (!props.canEditIssues || props.responsiblePartySetAtCreation) {
     return current
       ? h(
           'p',

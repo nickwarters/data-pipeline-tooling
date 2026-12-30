@@ -108,6 +108,12 @@ function outcomeAnswers(value) {
  * Answers therefore name only the ids their own version carries;
  * `outcomeAnswers()` would answer 46 questions neither version asks.
  *
+ * Manager Check:
+ *   complaints-manager-check-1 — In-progress (user-reviewer), every Question
+ *                       answered, nothing recorded on the Manager Check
+ *   complaints-manager-check-2 — Completed with the check recorded; readable
+ *                       by ?asUser=responsible-party-manager
+ *
  * My Team workload (read by ?asUser=reviewer-manager):
  *   complaints-team-1 — In-progress and on hold, under the first staff member
  *   complaints-team-2 — Actions In Progress under the second: one failure with
@@ -589,6 +595,76 @@ export const cases = [
     created: '2026-04-09T08:00:00Z',
     assignedAt: '2026-04-09T08:00:00Z',
     etag: 'etag-cm8-v1',
+  },
+  // ── Manager Check demo cases ────────────────────────────────
+  // The marker is set where a Case is created, with the Responsible Party and
+  // their manager already on the row.
+  {
+    // Every Question answered and nothing recorded on the Manager Check, so the
+    // hold on completion is the only thing left to see.
+    id: 'complaints-manager-check-1',
+    caseType: 'complaints',
+    title: 'Complaint #9 (Manager Check)',
+    status: 'In-progress',
+    assignedReviewer: 'user-reviewer',
+    responsibleParty: 'user-rp',
+    responsiblePartyDisplayName: 'Jordan RP',
+    responsiblePartyManager: 'user-rp-manager',
+    managerCheckRequired: true,
+    answers: {
+      ...outcomeAnswers('Good'),
+      'general:reviewChannel': { value: 'Case file only' },
+    },
+    conversation: [],
+    details: {
+      complaintRef: 'CMP-2026-0009',
+      customerName: 'Imran Shah',
+      complaintDate: '2026-07-22',
+    },
+    notes: '',
+    completedAt: null,
+    dueDate: _nextWeek.toISOString(),
+    created: _twoDaysAgo.toISOString(),
+    assignedAt: _twoDaysAgo.toISOString(),
+    etag: 'etag-cm9-v1',
+  },
+  {
+    // Reportable with the check recorded: the Responsible Party Manager can
+    // read it, the Responsible Party cannot.
+    id: 'complaints-manager-check-2',
+    caseType: 'complaints',
+    title: 'Complaint #10 (Manager Check recorded)',
+    status: 'Completed',
+    assignedReviewer: 'user-reviewer',
+    responsibleParty: 'user-rp',
+    responsiblePartyDisplayName: 'Jordan RP',
+    responsiblePartyManager: 'user-rp-manager',
+    managerCheckRequired: true,
+    managerCheck: {
+      result: 'Partially met',
+      rationale: 'The complaint was discussed, but no follow-up was agreed.',
+    },
+    answers: {
+      ...outcomeAnswers('Good'),
+      'general:reviewChannel': { value: 'Case file only' },
+    },
+    conversation: [],
+    details: {
+      complaintRef: 'CMP-2026-0010',
+      customerName: 'Grace Lindqvist',
+      complaintDate: '2026-07-10',
+    },
+    notes: '',
+    reportableAt: _fourDaysAgo.toISOString(),
+    completedAt: _fourDaysAgo.toISOString(),
+    outcomeAtCompletion: 'good',
+    hadRemediation: false,
+    effectiveOutcome: 'good',
+    effectiveHadRemediation: false,
+    outcomeOverridden: false,
+    created: _nineDaysAgo.toISOString(),
+    assignedAt: _nineDaysAgo.toISOString(),
+    etag: 'etag-cm10-v1',
   },
   // ── Action Centre demo cases ────────────────────────────────
   // Carry the hoisted reason flags/clocks the app's own write path produces, so
