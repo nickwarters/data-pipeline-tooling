@@ -32,9 +32,13 @@ fallback).
   statement of which settings exist, and what they may hold, moves.
 - There are two scopes. A **Section option** is declared on its plugin's
   `options` and set under `sections.<id>`. A **Case option**, for behaviour the
-  framework rather than a Section owns, arrives in a later change.
-- The verify gate checks every supplied Section value against its declaration,
-  and refuses a `sections.<id>` key that nothing declares.
+  framework rather than a Section owns, is declared in
+  `src/config/case-type-options.js`, set as a top-level key on the Case Type
+  module and read with `caseTypeOption()`. Its first user is
+  `responsiblePartySetBy`
+  ([ADR-0060](./0060-a-case-type-may-have-its-responsible-party-set-at-creation.md)).
+- The verify gate checks every supplied value of either scope against its
+  declaration, and refuses a `sections.<id>` key that nothing declares.
 - The Section engine resolves options and hands them to the Section's
   `evaluateAccess` and Summary block, and the `sections` type is projected from
   the declarations, so the type, the check and the read cannot disagree.

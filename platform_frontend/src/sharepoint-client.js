@@ -699,6 +699,9 @@
  * `selectQuestions` optionally narrows the bank for one Case by its `details`,
  * returning the questions to keep.
  *
+ * Each **Case option** (`config/case-type-options.js`) is a further top-level
+ * key, projected from its declaration.
+ *
  * @typedef {{
  * questions: QuestionDefinition[],
  * computeOutcome: (answers: Record<string, Answer>) => OutcomeResult,
@@ -726,7 +729,15 @@
  * generalQuestions?: GeneralQuestionField[],
  * generalQuestionsPlacement?: 'before' | 'after',
  * detailFields?: CaseDetailField[]
- * }} CaseTypeConfig
+ * }} CaseTypeFields
+ */
+
+/**
+ * @typedef {CaseTypeFields &
+ *   import('./lib/config-options.js').SuppliedOptions<
+ *     typeof import('./config/case-type-options.js').CASE_TYPE_OPTIONS
+ *   >
+ * } CaseTypeConfig
  */
 
 export {};

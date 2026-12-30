@@ -270,3 +270,39 @@ test('a Responsible Party search that failed names the failure and offers nothin
     'Directory search is unavailable'
   );
 });
+
+test('a Party set at creation reads as text to an editing Reviewer, whatever remediation says', () => {
+  const responsibleParty = { loginName: 'jsmith', displayName: 'Jane Smith' };
+  /** @type {Parameters<typeof RemediationSection>[0]['answers'][]} */
+  const states = [{}, { q1: { value: 'No', remediationRequired: 'yes' } }];
+  for (const answers of states) {
+    const root = host(
+      RemediationSection(
+        props({
+          answers,
+          canEditIssues: true,
+          responsiblePartySetAtCreation: true,
+          responsibleParty,
+        })
+      )
+    );
+    assert.equal(
+      findByClass(root, 'cora-responsible-party-value').textContent,
+      'Responsible Party: Jane Smith'
+    );
+    assert.equal(queryByRole(root, 'combobox', { name: PICKER_NAME }), null);
+    assert.equal(
+      queryByRole(root, 'button', { name: 'Clear Responsible Party' }),
+      null
+    );
+  }
+});
+
+test('a Case created without a Party shows nothing to an editing Reviewer', () => {
+  assert.equal(
+    ResponsiblePartyField(
+      props({ canEditIssues: true, responsiblePartySetAtCreation: true })
+    ),
+    null
+  );
+});

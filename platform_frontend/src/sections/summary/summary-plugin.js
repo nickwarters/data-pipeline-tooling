@@ -13,6 +13,7 @@ import {
   completionControlView,
 } from '../../pages/cora-case-review/completion-actions.js';
 import { subsetOf } from '../../lib/config-options.js';
+import { caseTypeOption } from '../../config/case-type-options.js';
 import { isForViewer, ROLES } from '../../services/section-access.js';
 import { sectionOptionsFor } from '../registry.js';
 
@@ -63,6 +64,8 @@ export const SummaryPlugin = /** @type {const} */ ({
       allAnswered: snapshot?.allAnswered ?? false,
       captureGroups: config?.captureGroups ?? [],
       generalQuestions: config?.generalQuestions ?? [],
+      responsiblePartySetAtCreation:
+        caseTypeOption(config, 'responsiblePartySetBy') === 'creation',
     });
     const roles = snapshot?.machine?.roles ?? [];
     const summary = h(

@@ -9,6 +9,7 @@ import {
   checkRouteTable,
   literalPathOf,
 } from '../scripts/verify-config.js';
+import { CASE_TYPE_OPTIONS } from '../src/config/case-type-options.js';
 import { CASE_TYPES } from '../case-types/manifest.js';
 import { routeTable } from '../src/setup/register-routes.js';
 import { exportQuestions } from '../src/lib/bank-version.js';
@@ -1623,5 +1624,27 @@ test('checkCaseTypes holds a declared Section option to its allowed values', asy
       }),
       []
     );
+  }
+});
+
+test('checkCaseTypes holds a Case option to its allowed values', async () => {
+  for (const [key, option] of Object.entries(CASE_TYPE_OPTIONS)) {
+    const failures = await checkCaseTypes({
+      caseTypes: [demoEntry(demoConfig({ [key]: 'nobody' }))],
+    });
+
+    assert.equal(failures.length, 1, joined(failures));
+    assert.match(failures[0].message, /Case Type "demo"/);
+    assert.ok(failures[0].message.includes(`\`${key}\``));
+    assert.match(failures[0].message, /must be one of/);
+
+    for (const value of option.values) {
+      assert.deepEqual(
+        await checkCaseTypes({
+          caseTypes: [demoEntry(demoConfig({ [key]: value }))],
+        }),
+        []
+      );
+    }
   }
 });

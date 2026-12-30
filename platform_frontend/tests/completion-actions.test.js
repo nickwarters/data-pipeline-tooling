@@ -864,6 +864,38 @@ test('completionControl: a Case with no failures at all needs no Responsible Par
   assert.equal(control.reason, null);
 });
 
+test('completionControl: a Case created without its Responsible Party says a Maintainer has to correct it', () => {
+  const answers = {
+    q1: {
+      value: 'No',
+      remediationRequired: /** @type {const} */ ('yes'),
+      remediationActions: [{ id: 'a1', text: 'Fix' }],
+    },
+  };
+  const input = {
+    ...preSend(answers),
+    caseRow: { ...CASE_ROW, responsibleParty: '' },
+    responsiblePartySetAtCreation: true,
+  };
+  const control = completionControl(input);
+  assert.equal(control.disabled, true);
+  assert.match(String(control.reason), /created without a Responsible Party/);
+  assert.match(String(control.reason), /Maintainer/);
+  assert.doesNotMatch(String(control.reason), /Issues tab/);
+  assert.equal(
+    completionPatch({
+      ...input,
+      computeOutcome: () => ({ outcome: 'fail' }),
+      bankVersion: null,
+    }),
+    null
+  );
+
+  const named = completionControl({ ...input, caseRow: CASE_ROW });
+  assert.equal(named.disabled, false);
+  assert.equal(named.reason, null);
+});
+
 test('completionControl: one failure needing remediation still asks, whatever the others say', () => {
   /** @type {any[]} */
   const mixedCatalogue = [

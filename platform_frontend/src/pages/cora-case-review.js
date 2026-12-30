@@ -8,6 +8,7 @@ import { withAbortSignal } from '../services/abortable-client.js';
 import { patchRoute, patchSnapshot } from '../core/route-state.js';
 import { CaseLoader } from '../lib/case-loader.js';
 import { CASE_STATUS } from '../lib/case-statuses.js';
+import { caseTypeOption } from '../config/case-type-options.js';
 import {
   allApplicableAnswered,
   evaluate,
@@ -1262,8 +1263,14 @@ export function createRouteSlice(params, context) {
       clearCaptureSearch(questionId, fieldKey);
     };
 
+    // A Party set at Case creation is never written from here, which also
+    // switches off the clear that withdrawing the last remediation makes.
+    const canNameResponsibleParty =
+      (snapshot.machine?.canEditIssues ?? false) &&
+      caseTypeOption(config, 'responsiblePartySetBy') === 'reviewer';
+
     const clearResponsibleParty = () => {
-      if (!snapshot.machine?.canEditIssues) return;
+      if (!canNameResponsibleParty) return;
       clearResponsiblePartySearch();
       if (!currentResponsibleParty) return;
       currentResponsibleParty = '';
@@ -1289,7 +1296,7 @@ export function createRouteSlice(params, context) {
 
     /** @param {{ loginName: string, displayName: string }} party */
     const selectResponsibleParty = (party) => {
-      if (!snapshot.machine?.canEditIssues) return;
+      if (!canNameResponsibleParty) return;
       currentResponsibleParty = party.loginName;
       save.responsiblePartyChanged(party.loginName, party.displayName);
       clearResponsiblePartySearch();

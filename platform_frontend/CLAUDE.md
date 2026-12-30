@@ -9,8 +9,8 @@ Before doing any non-trivial work in this repo, read:
 1. **[CONTEXT.md](./CONTEXT.md)** — domain language. Use these terms exactly when discussing or coding (`Case Type`, `Question Definition`, `Applicable Question`, `Answer`, `Remediation Action`, `Reviewer`, `Responsible Party`, `Case Type Owner`, `Conversation`, `Outcome`).
 2. **[docs/guide/add-a-page.md](./docs/guide/add-a-page.md)** — the one-page
    authoring path: state → `h()`/`svg()`, actions, effects, route entry, and tests.
-3. **[docs/adr/](./docs/adr/)** — 59 architecture decisions, numbered
-   (`0001`–`0059`). Read the status before relying on an older decision, and do
+3. **[docs/adr/](./docs/adr/)** — 60 architecture decisions, numbered
+   (`0001`–`0060`). Read the status before relying on an older decision, and do
    not deviate from an accepted ADR without surfacing the deviation explicitly.
 
 ## Project overview
@@ -439,6 +439,8 @@ src/
                                 #   means DELETING the constant and every `if` reading it, never
                                 #   flipping it to true — see docs/guide/feature-switches.md
     working-days.js
+    case-type-options.js        # CASE_TYPE_OPTIONS: the declared Case-scoped options, and
+                                #   caseTypeOption() to read one with its fallback
 
   pages/                        # route slices, top-level views, and focused page actions
     cora-case-review.js        # store slice + pure tab shell

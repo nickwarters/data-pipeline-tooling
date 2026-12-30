@@ -9,6 +9,7 @@ import {
 } from '../../pages/cora-case-review/answer-actions.js';
 import { issuesSummaryView } from '../../pages/cora-case-review/issues-summary-view.js';
 import { subsetOf } from '../../lib/config-options.js';
+import { caseTypeOption } from '../../config/case-type-options.js';
 import { isForViewer, ROLES } from '../../services/section-access.js';
 
 /** @satisfies {import('../contract.js').SectionPlugin} */
@@ -74,6 +75,8 @@ export const IssuesPlugin = /** @type {const} */ ({
         status: 'idle',
       },
       canEditIssues,
+      responsiblePartySetAtCreation:
+        caseTypeOption(config, 'responsiblePartySetBy') === 'creation',
       dispatchResponsibleParty: actions?.selectResponsibleParty,
       dispatchResponsiblePartyClear: actions?.clearResponsibleParty,
       dispatchResponsiblePartySearch: actions?.requestResponsiblePartySearch,

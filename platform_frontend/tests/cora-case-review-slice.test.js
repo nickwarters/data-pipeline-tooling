@@ -2,7 +2,13 @@
 import './_register-example-review.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { installDom, flush, waitFor, findAllByClass } from './_dom-stub.js';
+import {
+  installDom,
+  flush,
+  waitFor,
+  findAllByClass,
+  findByClass,
+} from './_dom-stub.js';
 import {
   fireEvent,
   getByRole,
@@ -631,8 +637,13 @@ test('route: a person capture field searches, records the person, and closes its
  * @param {(query: string) => Promise<any[]>} searchPeople
  * @param {string} [responsibleParty]
  */
-function renderResponsiblePartyRoute(searchPeople, responsibleParty = '') {
+function renderResponsiblePartyRoute(
+  searchPeople,
+  responsibleParty = '',
+  configOverrides = {}
+) {
   const editableSnapshot = snapshot();
+  Object.assign(editableSnapshot.config, configOverrides);
   // The picker only appears once a failure has been decided as needing
   // remediation, so the Case is put in that state before the tab is opened.
   editableSnapshot.catalogue[0].failureValues = ['No'];
@@ -1194,6 +1205,108 @@ test('route: selecting a party before an Answer becomes passing still clears it'
     [{ type: 'case/responsible-party-cleared' }]
   );
   route.dispose();
+});
+
+test('route: a Party set at creation is read-only and survives withdrawing the last remediation decision', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const route = renderResponsiblePartyRoute(async () => [], 'jsmith', {
+    responsiblePartySetBy: 'creation',
+  });
+  const issuesPanel = () =>
+    queryAllByRole(route.container, 'tabpanel').find(
+      (candidate) => candidate.id === 'case-panel-issues'
+    );
+  const assertReadOnly = () => {
+    const panel = issuesPanel();
+    assert.equal(
+      findByClass(panel, 'cora-responsible-party-value').textContent,
+      'Responsible Party: jsmith'
+    );
+    assert.equal(
+      queryByRole(panel, 'combobox', {
+        name: 'Search people for Responsible Party',
+      }),
+      null
+    );
+    assert.equal(
+      queryByRole(panel, 'button', { name: 'Clear Responsible Party' }),
+      null
+    );
+  };
+  assertReadOnly();
+
+  fireEvent(getByRole(issuesPanel(), 'radio', { name: 'No' }), 'change');
+  assertReadOnly();
+  assert.equal(
+    route.state.routes.caseReview.snapshot?.caseRow?.responsibleParty,
+    'jsmith'
+  );
+  t.mock.timers.tick(1);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(
+    route.patches.flatMap((fields) => Object.keys(fields)),
+    ['answers']
+  );
+  route.dispose();
+});
+
+test('action: a Party set at creation cannot be chosen or cleared', async () => {
+  const log = /** @type {any[]} */ ([]);
+  await withFixtureSections(async () => {
+    const { registerSectionPlugin } =
+      await import('../src/sections/registry.js');
+    registerSectionPlugin(
+      /** @type {any} */ ({
+        id: 'grabsActions',
+        tab: true,
+        tabOrder: 99,
+        defaultLabels: { tab: 'Grabs', heading: 'Grabs' },
+        evaluateAccess: () => 'edit',
+        view: (/** @type {any} */ { actions }) => {
+          log.push(actions);
+          return null;
+        },
+      })
+    );
+    const enqueued = /** @type {string[]} */ ([]);
+    const reviewSnapshot = snapshot();
+    reviewSnapshot.config.responsiblePartySetBy = 'creation';
+    reviewSnapshot.caseRow = {
+      ...reviewSnapshot.caseRow,
+      responsibleParty: 'jsmith',
+    };
+    reviewSnapshot.machine = { canEditIssues: true };
+    reviewSnapshot.access.grabsActions = 'edit';
+    let state = caseReviewReducer(createInitialCaseReviewState(chrome), {
+      type: 'case/load-finished',
+      snapshot: reviewSnapshot,
+    });
+    state = caseReviewReducer(state, {
+      type: 'case/tab-selected',
+      id: 'grabsActions',
+    });
+    const route = renderShippedState(state, {
+      saveQueue: {
+        enqueue: (/** @type {string} */ _id, /** @type {string} */ field) =>
+          enqueued.push(field),
+      },
+    });
+    const actions = log.at(-1);
+    actions.selectResponsibleParty({
+      loginName: 'other',
+      displayName: 'Other Person',
+    });
+    actions.clearResponsibleParty();
+
+    assert.equal(
+      route.state.routes.caseReview.snapshot?.caseRow?.responsibleParty,
+      'jsmith'
+    );
+    assert.deepEqual(enqueued, []);
+    assert.deepEqual(route.actions, []);
+    route.dispose?.();
+  });
 });
 
 test('route: disposal drops a pending Responsible Party search', (t) => {

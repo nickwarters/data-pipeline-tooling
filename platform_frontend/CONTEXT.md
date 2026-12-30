@@ -382,7 +382,11 @@ _Avoid_: Owner (of the case), primary reviewer, lead
 The SharePoint user whose work is being reviewed (e.g., the agent on a call being
 assessed) — an **Adviser** by group membership, named on one specific **Case**. Distinct
 from the **Reviewer**. One per **Case**. Distinct from an **Attributed Party** (which is
-per-failure, not per-Case). The **Assigned Reviewer** _sets_ the Responsible Party in-app,
+per-failure, not per-Case). A **Case Type** may have the Responsible Party set at **Case**
+creation instead (`responsiblePartySetBy: 'creation'`): the Case arrives with one, the
+Reviewer cannot set, replace or clear it, and the rest of this entry's rules for naming
+and withdrawing it, including the clear on withdrawn remediation, do not apply. Otherwise,
+and by default, the **Assigned Reviewer** _sets_ the Responsible Party in-app,
 at the bottom of the **Issues** Section, before **Send Actions**; it cannot be changed
 after send. Before send it can be replaced by choosing someone else, or cleared back to
 nobody with the clear button beside the name, which leaves the field asking for a Party

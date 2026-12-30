@@ -23,6 +23,7 @@ import {
 } from '../src/evaluators/applicability-evaluator.js';
 import { validateCaptureGroups } from '../src/evaluators/issue-capture.js';
 import { checkOption } from '../src/lib/config-options.js';
+import { CASE_TYPE_OPTIONS } from '../src/config/case-type-options.js';
 import { captureFieldTypeNames } from '../src/capture-fields/registry.js';
 import { APP_CONFIG } from '../src/app-config.js';
 import { ROLES } from '../src/services/section-access.js';
@@ -212,6 +213,7 @@ export async function checkCaseTypes(options = {}) {
 
     failures.push(...checkCaptureGroups(entry.slug, file, config));
     failures.push(...checkQuestions(entry.slug, file, config));
+    failures.push(...checkCaseOptions(entry.slug, file, config));
     failures.push(...checkSections(entry.slug, file, config));
     failures.push(...checkQuestionGroups(entry.slug, file, config));
     failures.push(...checkRemediationStatuses(entry.slug, file, config));
@@ -728,6 +730,30 @@ const HAND_BUILT_SECTION_KEYS = {
   '*': ['showInSummary'],
   conversation: ['allowMessagesWhen', 'initiatedBy'],
 };
+
+/**
+ * Hold what a Case Type supplies for each Case option to its declaration.
+ *
+ * @param {string} slug
+ * @param {string} file
+ * @param {any} config
+ * @returns {Failure[]}
+ */
+function checkCaseOptions(slug, file, config) {
+  return Object.entries(CASE_TYPE_OPTIONS).flatMap(([key, option]) => {
+    const value = config?.[key];
+    const reason = value === undefined ? null : checkOption(option, value);
+    return reason
+      ? [
+          {
+            kind: /** @type {const} */ ('case-type'),
+            file,
+            message: `Case Type "${slug}": \`${key}\` ${reason}`,
+          },
+        ]
+      : [];
+  });
+}
 
 /**
  * Hold what a Case Type supplies for one Section to the options its plugin

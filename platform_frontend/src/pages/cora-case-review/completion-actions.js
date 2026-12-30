@@ -63,10 +63,14 @@ const REQUIRED_GENERAL_QUESTIONS_REASON =
 const RESPONSIBLE_PARTY_REASON =
   'Name a Responsible Party at the foot of the Issues tab before this Case can go any further.';
 
+/** The same gate where the Case should have arrived with one: nothing on the page can name it. */
+const CREATED_WITHOUT_RESPONSIBLE_PARTY_REASON =
+  'This Case was created without a Responsible Party, so a Maintainer has to correct it before it can go any further.';
+
 /**
- * Whether the Case still owes a Responsible Party. Gated on the same condition
- * that renders the field, so the button is never disabled against a reason
- * pointing at a control that is not on the page.
+ * Whether the Case still owes a Responsible Party. Where the Reviewer names it,
+ * this is gated on the same condition that renders the picker, so the button is
+ * never disabled against a reason pointing at a control that is not on the page.
  *
  * @param {{
  *   caseRow: import('../../sharepoint-client.js').CaseRow,
@@ -102,6 +106,7 @@ function missingResponsibleParty(input) {
  *   allAnswered: boolean,
  *   captureGroups: import('../../sharepoint-client.js').CaptureGroup[],
  *   generalQuestions: import('../../sharepoint-client.js').GeneralQuestionField[],
+ *   responsiblePartySetAtCreation?: boolean,
  * }} input
  * @returns {{ visible: boolean, disabled: boolean, label: string, reason: string | null }}
  */
@@ -160,7 +165,9 @@ export function completionControl(input) {
           : unfilledCapture
             ? REQUIRED_CAPTURE_REASON
             : missingParty
-              ? RESPONSIBLE_PARTY_REASON
+              ? input.responsiblePartySetAtCreation
+                ? CREATED_WITHOUT_RESPONSIBLE_PARTY_REASON
+                : RESPONSIBLE_PARTY_REASON
               : null,
   };
 }
