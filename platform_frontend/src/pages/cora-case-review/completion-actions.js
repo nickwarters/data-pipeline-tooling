@@ -107,7 +107,9 @@ function missingResponsibleParty(input) {
  *   captureGroups: import('../../sharepoint-client.js').CaptureGroup[],
  *   generalQuestions: import('../../sharepoint-client.js').GeneralQuestionField[],
  *   responsiblePartySetAtCreation?: boolean,
- * }} input
+ *   sendHold?: string | null,
+ * }} input `sendHold` is why a Section holds the send, asked of the Case the
+ *   store holds now.
  * @returns {{ visible: boolean, disabled: boolean, label: string, reason: string | null }}
  */
 export function completionControl(input) {
@@ -140,10 +142,17 @@ export function completionControl(input) {
   const unfilledGeneral =
     readyToSend &&
     unfilledRequiredGeneralQuestion(input.generalQuestions, input.answers);
+  // Last of the pre-send gates: whatever a Section of its own still needs.
+  const sendHold = readyToSend ? (input.sendHold ?? null) : null;
   return {
     visible: readyToSend || canClose || gated,
     disabled:
-      gated || unfilledGeneral || undecided || unfilledCapture || missingParty,
+      gated ||
+      unfilledGeneral ||
+      undecided ||
+      unfilledCapture ||
+      missingParty ||
+      sendHold !== null,
     // Once the actions are sent there is nothing left to send, so the label is
     // the close either way; before that, remediation makes it the send.
     // "Carries remediation" is `hasTrackableRemediation` — literally "the
@@ -168,7 +177,7 @@ export function completionControl(input) {
               ? input.responsiblePartySetAtCreation
                 ? CREATED_WITHOUT_RESPONSIBLE_PARTY_REASON
                 : RESPONSIBLE_PARTY_REASON
-              : null,
+              : sendHold,
   };
 }
 
@@ -219,6 +228,7 @@ export function completionControlView({ control, pending, onComplete }) {
  *   generalQuestions: import('../../sharepoint-client.js').GeneralQuestionField[],
  *   computeOutcome: (answers: Record<string, Answer>) => import('../../sharepoint-client.js').OutcomeResult,
  *   bankVersion: string | null,
+ *   sendHold?: string | null,
  * }} input
  * @returns {Partial<import('../../sharepoint-client.js').CaseRow> | null}
  */
@@ -232,6 +242,7 @@ export function completionPatch(input) {
     !input.allAnswered ||
     missingResponsibleParty(input) ||
     !machine.canComplete ||
+    input.sendHold ||
     unfilledRequiredGeneralQuestion(input.generalQuestions, input.answers) ||
     !remediationDecided(input.catalogue, input.answers) ||
     unfilledRequiredCapture(input.catalogue, input.answers, input.captureGroups)

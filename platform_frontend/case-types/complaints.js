@@ -65,7 +65,8 @@ const config = {
     },
     remediation: { showInSummary: true },
     summary: {},
-    secondReview: {},
+    // Dormant on any Case whose row does not carry the Manager Check marker.
+    managerCheck: {},
     appealRequest: {},
     appealReview: {},
     amendOutcome: {},

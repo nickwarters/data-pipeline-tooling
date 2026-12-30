@@ -40,7 +40,7 @@ import { ConversationPlugin } from './sections/conversation/conversation-plugin.
 import { AppealRequestPlugin } from './sections/appeals/appeal-request-plugin.js';
 import { AppealReviewPlugin } from './sections/appeals/appeal-review-plugin.js';
 import { AmendOutcomePlugin } from './sections/amend-outcome/amend-outcome-plugin.js';
-import { SecondReviewPlugin } from './sections/second-review/second-review-plugin.js';
+import { ManagerCheckPlugin } from './sections/manager-check/manager-check-plugin.js';
 
 import { CASE_TYPE_ENTRIES } from '../case-types/entries.js';
 
@@ -100,7 +100,7 @@ export const APP_CONFIG = {
     AppealRequestPlugin,
     AppealReviewPlugin,
     AmendOutcomePlugin,
-    SecondReviewPlugin,
+    ManagerCheckPlugin,
   ]),
 
   /**

@@ -211,6 +211,34 @@ export function defaultSectionLabels() {
 }
 
 /**
+ * Whether a Case Type enables a Section. Its `sections` map is an allow-list,
+ * and a Case Type declaring none enables every Section.
+ *
+ * @param {CaseTypeConfig | undefined} config
+ * @param {string} id
+ * @returns {boolean}
+ */
+export function isSectionEnabled(config, id) {
+  return !config?.sections || id in config.sections;
+}
+
+/**
+ * Why the Case's Sections hold Send Actions / Complete Case: one reason per
+ * enabled Section that holds it, in tab order. Empty when none does.
+ *
+ * @param {object} params
+ * @param {CaseRow} params.caseRow
+ * @param {CaseTypeConfig} [params.config]
+ * @returns {string[]}
+ */
+export function sendHoldReasons({ caseRow, config }) {
+  return getSectionPlugins()
+    .filter((plugin) => isSectionEnabled(config, plugin.id))
+    .sort((a, b) => a.tabOrder - b.tabOrder)
+    .flatMap((plugin) => plugin.sendGate?.({ caseRow, config }) ?? []);
+}
+
+/**
  * A Case Type's configuration for one Section, if it declares one.
  *
  * The cast widens the config map rather than narrowing the id, which is the

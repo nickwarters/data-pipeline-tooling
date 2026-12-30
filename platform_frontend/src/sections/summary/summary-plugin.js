@@ -15,7 +15,7 @@ import {
 import { subsetOf } from '../../lib/config-options.js';
 import { caseTypeOption } from '../../config/case-type-options.js';
 import { isForViewer, ROLES } from '../../services/section-access.js';
-import { sectionOptionsFor } from '../registry.js';
+import { sectionOptionsFor, sendHoldReasons } from '../registry.js';
 
 /** @satisfies {import('../contract.js').SectionPlugin} */
 export const SummaryPlugin = /** @type {const} */ ({
@@ -66,6 +66,7 @@ export const SummaryPlugin = /** @type {const} */ ({
       generalQuestions: config?.generalQuestions ?? [],
       responsiblePartySetAtCreation:
         caseTypeOption(config, 'responsiblePartySetBy') === 'creation',
+      sendHold: sendHoldReasons({ caseRow, config })[0],
     });
     const roles = snapshot?.machine?.roles ?? [];
     const summary = h(

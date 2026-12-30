@@ -5412,6 +5412,7 @@ function everySectionVisibleCase() {
     status: 'Completed',
     completedAt: '2026-05-04',
     notes: 'Reviewer note',
+    managerCheckRequired: true,
     answers: {
       q1: {
         value: 'No',
@@ -5455,11 +5456,6 @@ function everySectionVisibleCase() {
       .map((role) => matrixMode(section, role, row, config))
       .find((mode) => mode !== 'hidden');
   }
-  // Second Review has no access policy yet: it answers `hidden` to everyone by
-  // design, so it cannot be part of a fixture whose point is that every Section
-  // is visible. Dropped by name rather than by filtering the hidden ones out,
-  // which would let a Section that HAS a policy go quiet here.
-  delete access.secondReview;
   return { row, config, catalogue, access };
 }
 
@@ -5484,6 +5480,7 @@ test('a Case Type that renames every Section renames every tab and every heading
       appealRequest: 'Challenge',
       appealReview: 'Challenge Review',
       amendOutcome: 'Correct Outcome',
+      managerCheck: 'Manager review',
     },
   });
 
@@ -5522,6 +5519,7 @@ test('a Case Type that renames every Section renames every tab and every heading
       'Challenge',
       'Challenge Review',
       'Correct Outcome',
+      'Manager review',
     ].sort()
   );
 
@@ -5538,6 +5536,7 @@ test('a Case Type that renames every Section renames every tab and every heading
     'Challenge',
     'Challenge Review',
     'Correct Outcome',
+    'Manager review',
     'Chat',
   ]) {
     assert.ok(
@@ -5940,13 +5939,14 @@ test('section writes: a lifecycle field is refused even when declared, and even 
     // `assignedReviewer` are what `snapshot.machine` and access resolution read
     // from their own load-time copy of the row.
     const { view, actions } = await mountWritingSection(
-      { fields: ['status', 'assignedReviewer'] },
+      { fields: ['status', 'assignedReviewer', 'managerCheckRequired'] },
       { enqueue: (/** @type {any[]} */ ...args) => enqueued.push(args) }
     );
     const before = view.state.routes.caseReview.snapshot.caseRow;
 
     actions().persist('status', 'Completed');
     actions().persist('assignedReviewer', 'someone@example.com');
+    actions().persist('managerCheckRequired', true);
     assert.equal(view.state.routes.caseReview.snapshot.caseRow, before);
     assert.deepEqual(enqueued, []);
 
@@ -6045,6 +6045,101 @@ test('Notes: an edit reaches the SaveQueue through the Section seam, end to end'
     'A reviewer note',
     'and the store moved first, as it always did'
   );
+});
+
+// --- The Manager Check, through the page ---
+
+/**
+ * A Case carrying a Manager Check, mounted with its tab editable.
+ *
+ * @param {{ row?: any, access?: string, allAnswered?: boolean }} [input]
+ */
+function mountManagerCheck({
+  row = {},
+  access = 'edit',
+  allAnswered = false,
+} = {}) {
+  /** @type {any[]} */
+  const enqueued = [];
+  const base = snapshot();
+  const loaded = caseReviewReducer(createInitialCaseReviewState(chrome), {
+    type: 'case/load-finished',
+    snapshot: {
+      ...base,
+      allAnswered,
+      machine: allAnswered
+        ? { roles: ['assignedReviewer'], canComplete: true }
+        : null,
+      caseRow: {
+        ...caseRow,
+        managerCheckRequired: true,
+        responsiblePartyManager: 'user-manager',
+        managerCheck: null,
+        ...row,
+      },
+      access: { ...base.access, summary: 'read-only', managerCheck: access },
+    },
+  });
+  const view = renderShippedState(loaded, {
+    saveQueue: {
+      subscribeStatus: () => () => {},
+      enqueue: (/** @type {any[]} */ ...args) => enqueued.push(args),
+    },
+  });
+  /** @param {string} tag @param {string} value */
+  const edit = (tag, value) => {
+    const panel = findByClass(view.container, 'cora-manager-check');
+    const control = getByTag(panel, tag);
+    control.value = value;
+    fireEvent(control, 'change');
+  };
+  const completeButton = () => findByClass(view.container, 'cora-complete-btn');
+  return { view, enqueued, edit, completeButton };
+}
+
+test('Manager Check: a first edit writes the blob to the store and enqueues that column', () => {
+  const { view, enqueued, edit } = mountManagerCheck();
+
+  edit('select', 'Met');
+
+  assert.deepEqual(view.state.routes.caseReview.snapshot.caseRow.managerCheck, {
+    result: 'Met',
+  });
+  assert.deepEqual(enqueued, [['c1', 'managerCheck', { result: 'Met' }]]);
+});
+
+test('Manager Check: a later edit enqueues the merged values', () => {
+  const { enqueued, edit } = mountManagerCheck();
+
+  edit('select', 'Met');
+  edit('textarea', 'Held a one to one');
+
+  assert.deepEqual(enqueued.at(-1), [
+    'c1',
+    'managerCheck',
+    { result: 'Met', rationale: 'Held a one to one' },
+  ]);
+});
+
+test('Manager Check: a viewer who may not edit has no control to write with', () => {
+  const { view, enqueued } = mountManagerCheck({ access: 'read-only' });
+  const panel = findByClass(view.container, 'cora-manager-check');
+
+  assert.equal(queryAllByTag(panel, 'select').length, 0);
+  assert.equal(queryAllByTag(panel, 'textarea').length, 0);
+  assert.deepEqual(enqueued, []);
+});
+
+test('Manager Check: filling the form releases the completion button without a reload', () => {
+  const { edit, completeButton } = mountManagerCheck({ allAnswered: true });
+  assert.equal(completeButton().disabled, true);
+  assert.match(completeButton().title, /Manager Check tab/);
+
+  edit('select', 'Met');
+  assert.equal(completeButton().disabled, true);
+  edit('textarea', 'Held a one to one');
+
+  assert.equal(completeButton().disabled, false);
 });
 
 // --- writes the queue gave up on ---

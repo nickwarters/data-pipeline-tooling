@@ -208,6 +208,10 @@
  * access Role is to be resolved live from the directory, since that Role carries
  * `edit` on the Conversation.
  *
+ * `managerCheckRequired` marks a Case that carries a **Manager Check**, set
+ * where the Case is created; the app never writes it. `managerCheck` is what
+ * was recorded, a flat field key to text map, or `null`.
+ *
  * `reviewRequired` is read and written on the row but no longer drives any
  * app behaviour: nothing sets it and nothing filters on it. It stays on the
  * row shape because live list rows still carry stored values from before the
@@ -245,6 +249,8 @@
  * amendedOutcome?: AmendedOutcome | null,
  * appeals?: Appeal[],
  * responsiblePartyManager?: string | null,
+ * managerCheckRequired?: boolean,
+ * managerCheck?: Record<string, string> | null,
  * dueDate?: string | null,
  * relatedDate?: string | null,
  * created?: string,

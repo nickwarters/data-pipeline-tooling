@@ -32,6 +32,7 @@ import {
   summaryBlockIds,
   showInSummaryDefaultOf,
   sectionConfigFor,
+  isSectionEnabled,
   sectionOptionsFor,
 } from '../sections/registry.js';
 
@@ -164,8 +165,7 @@ export function isForViewer(audience, roles = []) {
  * @returns {boolean}
  */
 export function showInSummary(section, caseTypeConfig, roles = []) {
-  const sections = caseTypeConfig?.sections;
-  if (sections && !(section in sections)) return false;
+  if (!isSectionEnabled(caseTypeConfig, section)) return false;
   const explicit = sectionConfigFor(caseTypeConfig, section)?.showInSummary;
   if (Array.isArray(explicit)) return isForViewer(explicit, roles);
   if (explicit !== undefined) return explicit;
@@ -225,7 +225,7 @@ export function evaluateAccess(
     if (section === 'appealRequest') return 'hidden';
     if (section === 'appealReview') return 'hidden';
   }
-  if (caseTypeConfig?.sections && !(section in caseTypeConfig.sections)) {
+  if (!isSectionEnabled(caseTypeConfig, section)) {
     return 'hidden';
   }
   const plugin = getSectionPlugin(section);

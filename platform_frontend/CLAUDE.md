@@ -9,8 +9,8 @@ Before doing any non-trivial work in this repo, read:
 1. **[CONTEXT.md](./CONTEXT.md)** — domain language. Use these terms exactly when discussing or coding (`Case Type`, `Question Definition`, `Applicable Question`, `Answer`, `Remediation Action`, `Reviewer`, `Responsible Party`, `Case Type Owner`, `Conversation`, `Outcome`).
 2. **[docs/guide/add-a-page.md](./docs/guide/add-a-page.md)** — the one-page
    authoring path: state → `h()`/`svg()`, actions, effects, route entry, and tests.
-3. **[docs/adr/](./docs/adr/)** — 60 architecture decisions, numbered
-   (`0001`–`0060`). Read the status before relying on an older decision, and do
+3. **[docs/adr/](./docs/adr/)** — 61 architecture decisions, numbered
+   (`0001`–`0061`). Read the status before relying on an older decision, and do
    not deviate from an accepted ADR without surfacing the deviation explicitly.
 
 ## Project overview
@@ -66,6 +66,11 @@ Vanilla JavaScript, HTML, and CSS framework for a Case Review Platform frontend 
   declaration is data on the plugin and never Case Type configuration, and
   `verify-config` refuses a descriptor that tries: a Case Type may enable a
   Section, not widen what it writes.
+  A Section can also **hold the send**: an optional `sendGate` answers why Send
+  Actions / Complete Case cannot happen yet, the engine's `sendHoldReasons()`
+  collects the reasons of the Sections a Case Type enables, and
+  `completionControl` treats the first as its last pre-send gate, so it names no
+  Section.
   A Section also draws its own **Summary block**: a plugin declaring
   `summaryBlock: true` supplies a `summaryView`, and `summary-view.js` names no
   Section — it delegates and resolves each block's heading. There is no
@@ -586,10 +591,9 @@ src/
     appeals/
       appeal-request-plugin.js  # Appeal Request section plugin
       appeal-review-plugin.js   # Appeal Review section plugin
-    second-review/
-      second-review-plugin.js   # Second Review section plugin: stubbed access and view on purpose.
-                                #   It is the worked proof that a Section can be added by the
-                                #   composition root alone — the engine gained no line for it
+    manager-check/
+      manager-check-plugin.js   # Manager Check section plugin: its fixed form, access rule, the
+                                #   Section-owned blob write and the hold it puts on the send
 
   views/                        # generic store-driven pure renderers
     case-columns.js             # shared Case-table column descriptors (#515): the Case-aware consumer of

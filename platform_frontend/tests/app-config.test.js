@@ -22,10 +22,10 @@ const COMPOSED_SECTION_IDS = [
   'conversation',
   'details',
   'issues',
+  'managerCheck',
   'notes',
   'questions',
   'remediation',
-  'secondReview',
   'summary',
 ];
 

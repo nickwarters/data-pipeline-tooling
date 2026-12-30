@@ -40,6 +40,17 @@
  *
  *   **The Section declares; the Case Type only selects.** What a value does is
  *   this Section's code. A setting nothing declares is refused by the gate.
+ * @property {(ctx: {
+ *   caseRow: CaseRow,
+ *   config?: CaseTypeConfig,
+ * }) => string | null} [sendGate]
+ *   Optional. Why this Section holds Send Actions / Complete Case, in words the
+ *   Reviewer can act on, or `null` when it holds nothing. A Section declaring
+ *   none never holds a Case.
+ *
+ *   Asked only for a Section the Case Type enables, and of the Case Row the
+ *   store holds now, so filling in what was missing releases the hold without
+ *   a reload. It does not hold the final close of sent actions.
  * @property {{ fields?: readonly string[], blobs?: readonly string[] }} [writes]
  *   Optional. The Case Row columns this Section may persist: `fields` for
  *   plain values, `blobs` for JSON-object columns it merges keys into. A
