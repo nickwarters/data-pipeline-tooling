@@ -9,8 +9,8 @@ Before doing any non-trivial work in this repo, read:
 1. **[CONTEXT.md](./CONTEXT.md)** — domain language. Use these terms exactly when discussing or coding (`Case Type`, `Question Definition`, `Applicable Question`, `Answer`, `Remediation Action`, `Reviewer`, `Responsible Party`, `Case Type Owner`, `Conversation`, `Outcome`).
 2. **[docs/guide/add-a-page.md](./docs/guide/add-a-page.md)** — the one-page
    authoring path: state → `h()`/`svg()`, actions, effects, route entry, and tests.
-3. **[docs/adr/](./docs/adr/)** — 58 architecture decisions, numbered
-   (`0001`–`0058`). Read the status before relying on an older decision, and do
+3. **[docs/adr/](./docs/adr/)** — 59 architecture decisions, numbered
+   (`0001`–`0059`). Read the status before relying on an older decision, and do
    not deviate from an accepted ADR without surfacing the deviation explicitly.
 
 ## Project overview
@@ -358,6 +358,8 @@ src/
                                 #   of the same fact and could disagree with it
     boot-error-panel.js         # cora-boot-error: the "boot did not finish" panel, shared by app.js and app-chrome's fatal-nav path (#575)
     capture-engine.js
+    config-options.js           # declared options: oneOf/subsetOf, the check and the resolver. A
+                                #   setting is declared once by the code that owns the behaviour
     case-loader.js              # loads a Case Review page and hands it over once via toStoreSnapshot() (was case-review-view-model.js, #555)
     case-lifecycle-view.js      # what snapshot.machine IS: what a viewer may do to a loaded Case,
                                 #   derived once from the resolved Section access map. Plain data —

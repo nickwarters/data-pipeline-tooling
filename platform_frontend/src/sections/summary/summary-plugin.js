@@ -12,6 +12,9 @@ import {
   completionControl,
   completionControlView,
 } from '../../pages/cora-case-review/completion-actions.js';
+import { subsetOf } from '../../lib/config-options.js';
+import { isForViewer, ROLES } from '../../services/section-access.js';
+import { sectionOptionsFor } from '../registry.js';
 
 /** @satisfies {import('../contract.js').SectionPlugin} */
 export const SummaryPlugin = /** @type {const} */ ({
@@ -22,6 +25,10 @@ export const SummaryPlugin = /** @type {const} */ ({
   summaryOrder: 0,
   showInSummaryDefault: true,
   defaultLabels: { tab: 'Summary', heading: 'Summary' },
+  options: {
+    // Who is shown the Outcome block. Absent means every viewer of the Summary.
+    outcomeFor: subsetOf(ROLES),
+  },
 
   evaluateAccess({ caseRow, roles }) {
     const reviewerSide = [
@@ -57,6 +64,7 @@ export const SummaryPlugin = /** @type {const} */ ({
       captureGroups: config?.captureGroups ?? [],
       generalQuestions: config?.generalQuestions ?? [],
     });
+    const roles = snapshot?.machine?.roles ?? [];
     const summary = h(
       'div',
       { className: 'cora-summary' },
@@ -74,7 +82,13 @@ export const SummaryPlugin = /** @type {const} */ ({
         sectionLabels: snapshot?.sectionLabels,
         generalQuestions: config?.generalQuestions ?? [],
         generalQuestionsPlacement: resolveGeneralQuestionsPlacement(config),
-        audience: remediationAudience(snapshot?.machine?.roles ?? []),
+        audience: remediationAudience(roles),
+        roles,
+        caseTypeConfig: config,
+        showOutcome: isForViewer(
+          sectionOptionsFor(config, 'summary').outcomeFor,
+          roles
+        ),
       })
     );
     const completion = completionControlView({

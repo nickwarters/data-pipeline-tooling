@@ -1562,3 +1562,66 @@ test('checkCaptureGroups accepts a well-formed intra-group showWhen', async () =
   ]);
   assert.deepEqual(failures, [], joined(failures));
 });
+
+test('checkCaseTypes fails a Section option nothing declares', async () => {
+  for (const [section, key] of [
+    ['summary', 'outcomesFor'],
+    ['notes', 'allowMessagesWhen'],
+    ['issues', 'outcomeFor'],
+  ]) {
+    const failures = await checkCaseTypes({
+      caseTypes: [
+        demoEntry(
+          demoConfig({
+            sections: { summary: {}, [section]: { [key]: ['controls'] } },
+          })
+        ),
+      ],
+    });
+
+    assert.equal(failures.length, 1, joined(failures));
+    assert.match(failures[0].message, /unknown option/);
+    assert.match(
+      failures[0].message,
+      new RegExp(`sections\\.${section}\\.${key}`)
+    );
+  }
+});
+
+test('checkCaseTypes holds a declared Section option to its allowed values', async () => {
+  for (const [section, key] of [
+    ['summary', 'outcomeFor'],
+    ['issues', 'answersFor'],
+  ]) {
+    for (const value of [['auditor'], 'controls']) {
+      const failures = await checkCaseTypes({
+        caseTypes: [
+          demoEntry(
+            demoConfig({
+              sections: { summary: {}, [section]: { [key]: value } },
+            })
+          ),
+        ],
+      });
+
+      assert.equal(failures.length, 1, joined(failures));
+      assert.match(
+        failures[0].message,
+        new RegExp(`sections\\.${section}\\.${key}`)
+      );
+    }
+
+    assert.deepEqual(
+      await checkCaseTypes({
+        caseTypes: [
+          demoEntry(
+            demoConfig({
+              sections: { summary: {}, [section]: { [key]: ['controls'] } },
+            })
+          ),
+        ],
+      }),
+      []
+    );
+  }
+});

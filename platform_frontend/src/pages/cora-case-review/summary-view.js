@@ -1,6 +1,9 @@
 // @ts-check
 import { h } from '../../lib/html.js';
-import { getSectionPlugin } from '../../sections/registry.js';
+import {
+  getSectionPlugin,
+  sectionOptionsFor,
+} from '../../sections/registry.js';
 import { Outcome } from './outcome-view.js';
 import { reachedReportable } from '../../services/section-access.js';
 import { CASE_STATUS } from '../../lib/case-statuses.js';
@@ -30,6 +33,9 @@ import { GENERAL_QUESTIONS_TITLE } from './general-questions-view.js';
  * @property {import('../../sharepoint-client.js').GeneralQuestionField[]} [generalQuestions] The Case Type's General Questions, rolled up read-only. Display only — they reach no evaluator here either.
  * @property {import('../../evaluators/general-questions.js').GeneralQuestionsPlacement} [generalQuestionsPlacement] Which side of the configured Summary blocks the roll-up sits on. Already resolved by the caller via `resolveGeneralQuestionsPlacement()` — this view never sees the raw config value, so it cannot disagree with the Review tab. 'after' when absent, so the view stays usable standalone.
  * @property {'reviewer' | 'responsibleParty'} [audience] Which side is reading, from `remediationAudience()` — the same value the Remediation tab gets. It selects one thing only: whether the remediation roll-up shows each resolution's details / justification. Absent means `responsibleParty`, the narrower rendering, so a caller that does not say fails closed.
+ * @property {import('../../services/section-access.js').Role[]} [roles] The viewer's roles on this Case, for a block whose content a Case Type narrows to certain of them.
+ * @property {import('../../sharepoint-client.js').CaseTypeConfig | null} [caseTypeConfig] Read only to resolve each Section block's declared options.
+ * @property {boolean} [showOutcome] `false` leaves the Outcome block out for this viewer. Drawn when absent.
  */
 
 /**
@@ -60,7 +66,7 @@ export function summaryView(props) {
     : undefined;
   /** @type {Node[]} */
   const children = [heading];
-  if (!neverConcluded) {
+  if (!neverConcluded && props.showOutcome !== false) {
     const outcomeNodes = current
       ? Outcome({
           computeOutcome: () => ({ outcome: current }),
@@ -107,7 +113,12 @@ export function summaryView(props) {
  * `caseRow` is narrowed to non-null here: the Summary only renders blocks for a
  * Case it has, so a block never has to answer what it would draw without one.
  *
- * @typedef {SummaryProps & { heading: string, caseRow: CaseRow }} SummaryBlockProps
+ * @typedef {SummaryProps & {
+ *   heading: string,
+ *   caseRow: CaseRow,
+ *   roles: import('../../services/section-access.js').Role[],
+ *   options: Record<string, any>,
+ * }} SummaryBlockProps
  */
 
 /**
@@ -136,6 +147,8 @@ function renderSectionBlock(props, section, caseRow) {
     caseRow,
     heading:
       props.sectionLabels?.[section]?.heading ?? plugin.defaultLabels.heading,
+    roles: props.roles ?? [],
+    options: sectionOptionsFor(props.caseTypeConfig ?? undefined, section),
   });
 }
 

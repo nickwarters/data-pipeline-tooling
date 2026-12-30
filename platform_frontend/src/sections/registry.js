@@ -8,8 +8,10 @@
  * Section and a built-in one are the same kind of thing — there is no
  * framework list for one of them to be missing from.
  *
- * Nothing is imported here at runtime, deliberately.
+ * No plugin and no config is imported here, deliberately.
  */
+
+import { resolveOptions } from '../lib/config-options.js';
 
 /**
  * @typedef {import('./contract.js').SectionPlugin} SectionPlugin
@@ -141,6 +143,7 @@ export function evaluateSectionsAccess({
       roles,
       capabilities,
       sectionConfig,
+      options: sectionOptionsFor(config, plugin.id),
       catalogue,
       config,
     });
@@ -226,4 +229,19 @@ export function sectionConfigFor(config, id) {
       config?.sections
     );
   return sections?.[id];
+}
+
+/**
+ * A Section's declared options, resolved against what a Case Type supplied for
+ * it. Empty for a Section that declares none.
+ *
+ * @param {CaseTypeConfig | undefined} config
+ * @param {string} id
+ * @returns {Record<string, any>}
+ */
+export function sectionOptionsFor(config, id) {
+  return resolveOptions(
+    getSectionPlugin(id)?.options ?? {},
+    sectionConfigFor(config, id)
+  );
 }

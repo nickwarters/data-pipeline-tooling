@@ -15,6 +15,7 @@ you are changing.
 | [Case Type onboarding (code)](case-type-onboarding-code.md)   | Manual path from nothing to a running mock Case Type                         |
 | [Provisioning runbook](provisioning-runbook.md)               | SharePoint lists, per-Case-Type groups, and holiday-list maintenance         |
 | [Provisioning an environment](provisioning-an-environment.md) | Standing up another isolated deployment (`training`, …) beside prod and UAT  |
+| [Case Type options](case-type-options.md)                     | Declaring a setting a Case Type may give a Section, and reading it           |
 | [Feature switches](feature-switches.md)                       | Hard-coded on/off constants, and how a feature is enabled by deleting one    |
 | [Testing](testing.md)                                         | Public seams, semantic DOM tests, and repository gates                       |
 | [In-memory flow runner](in-memory-flow-runner.md)             | Browser-free end-to-end domain and persistence journeys                      |

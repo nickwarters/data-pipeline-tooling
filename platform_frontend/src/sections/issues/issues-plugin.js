@@ -8,6 +8,8 @@ import {
   remediationRequiredSet,
 } from '../../pages/cora-case-review/answer-actions.js';
 import { issuesSummaryView } from '../../pages/cora-case-review/issues-summary-view.js';
+import { subsetOf } from '../../lib/config-options.js';
+import { isForViewer, ROLES } from '../../services/section-access.js';
 
 /** @satisfies {import('../contract.js').SectionPlugin} */
 export const IssuesPlugin = /** @type {const} */ ({
@@ -18,6 +20,11 @@ export const IssuesPlugin = /** @type {const} */ ({
   summaryOrder: 3,
   showInSummaryDefault: true,
   defaultLabels: { tab: 'Issues', heading: 'Issues' },
+  options: {
+    // Who is shown the Answer given to each failed question in the Summary.
+    // Absent means every viewer of that block.
+    answersFor: subsetOf(ROLES),
+  },
 
   evaluateAccess({ caseRow, roles }) {
     if (roles.includes('assignedReviewer')) {
@@ -36,7 +43,12 @@ export const IssuesPlugin = /** @type {const} */ ({
     return 'hidden';
   },
 
-  summaryView: issuesSummaryView,
+  summaryView(props) {
+    return issuesSummaryView({
+      ...props,
+      showAnswers: isForViewer(props.options.answersFor, props.roles),
+    });
+  },
 
   view({ snapshot, caseRow, config, route, dispatch, actions }) {
     const canEditIssues = snapshot?.machine?.canEditIssues ?? false;

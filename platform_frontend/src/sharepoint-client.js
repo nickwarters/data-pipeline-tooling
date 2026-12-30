@@ -604,6 +604,18 @@
  */
 
 /**
+ * A Case Type's `sections` map: for each Section, the settings every Section
+ * takes (`SectionConfig`) plus the ones that Section's own plugin declares.
+ *
+ * @typedef {{
+ *   [S in import('./app-config.js').Section]?: SectionConfig &
+ *     import('./lib/config-options.js').SuppliedOptions<
+ *       Extract<(typeof import('./app-config.js').APP_CONFIG.sectionPlugins)[number], { id: S }> extends { options: infer O } ? O : {}
+ *     >
+ * }} CaseTypeSections
+ */
+
+/**
  * Per-Case-Type appeal flow configuration. `raisedBy` names the role that may
  * raise an Appeal — the **Journey Owner** for Complaints-style journeys,
  * otherwise the **Responsible Party Manager**. Resolution is always Controls,
@@ -699,7 +711,7 @@
  * eligibleGroups?: string[],
  * listName?: string,
  * reviewerGroup?: string,
- * sections?: Partial<Record<import('./app-config.js').Section, SectionConfig>>,
+ * sections?: CaseTypeSections,
  * allowBulkOutcome?: boolean,
  * questionGroups?: Record<string, QuestionGroupConfig>,
  * appeal?: AppealConfig,
