@@ -96,12 +96,14 @@ DETAILS_1 = {
     "customerName": "Priya Shah",
     "complaintDate": "2026-06-18",
 }
+MANAGER_CHECK_2 = {"result": "Met", "rationale": "Coaching was recorded."}
 
 EARLY = item(
     Answers=json.dumps(ANSWERS_1),
     Conversation=json.dumps(CONVERSATION_1),
     Appeals=json.dumps(APPEALS_1),
     Details=json.dumps(DETAILS_1),
+    ManagerCheckRequired=True,
 )
 
 ANSWERS_2 = {
@@ -138,6 +140,8 @@ LATER = later_item(
     Appeals=json.dumps(APPEALS_2),
     AmendedOutcome=json.dumps(AMENDED_OUTCOME_2),
     Details=json.dumps(DETAILS_2),
+    ManagerCheckRequired=True,
+    ManagerCheck=json.dumps(MANAGER_CHECK_2),
 )
 
 
@@ -159,6 +163,7 @@ SILVER_COUNTS = {
     "conversation_message": len(CONVERSATION_1) + len(CONVERSATION_2),
     "appeal": len(APPEALS_1) + len(APPEALS_2),
     "case_detail": len(DETAILS_1) + len(DETAILS_2),
+    "manager_check_field": len(MANAGER_CHECK_2),
 }
 GOLD_COUNTS = {
     "answer": len(_question_ids(ANSWERS_2)),
@@ -168,6 +173,7 @@ GOLD_COUNTS = {
     "conversation_message": len(CONVERSATION_2),
     "appeal": len(APPEALS_2),
     "case_detail": len(DETAILS_2),
+    "manager_check_field": len(MANAGER_CHECK_2),
 }
 assert set(SILVER_COUNTS) == set(GOLD_COUNTS) == set(DETAIL_GRAIN), (
     "the fixture must cover every declared Detail Table, no more and no less"

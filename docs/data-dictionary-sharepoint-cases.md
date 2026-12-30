@@ -1,12 +1,12 @@
 # Data dictionary — `sharepoint_cases`
 
 The filled-in entry for the `sharepoint_cases` feed, following
-[`data-dictionary-template.md`](data-dictionary-template.md). Twenty-five
+[`data-dictionary-template.md`](data-dictionary-template.md). Twenty-seven
 tables: the faithful raw observation, the typed Case version and its silver
 `answer`, `answer_capture`, `answer_action`, `general_answer`,
-`conversation_message`, `appeal` and `case_detail` Detail Tables, the silver
-`person` table of everyone the feed has seen named, and the fifteen gold
-tables — the current Case, the current details of every person, those same seven Detail Tables, and six aggregates, two of which reduce from a Detail Table rather than from
+`conversation_message`, `appeal`, `case_detail` and `manager_check_field` Detail Tables, the silver
+`person` table of everyone the feed has seen named, and the sixteen gold
+tables — the current Case, the current details of every person, those same eight Detail Tables, and six aggregates, two of which reduce from a Detail Table rather than from
 the current Case. Every declared Case list
 lands in the same tables and is told apart by
 `case_type`. The
@@ -74,7 +74,7 @@ dropped by `to_raw`'s `observation` transform for the same reason.
 ## Where a quarantined row lands
 
 Every silver step here is handed a quarantine Writer of its own, so a
-value-rule breach in *any* of the eight silver tables is routed aside rather
+value-rule breach in *any* of the nine silver tables is routed aside rather
 than aborting the poll. A reject lands in
 `<base>/sharepoint_cases/quarantine.db`, in a table of the **same name as the
 silver table it was headed for**, carrying the row as it stood at the
@@ -83,8 +83,8 @@ quarantine step plus `failed_rule` (every rule it breached), `logical_run_id`,
 which its silver step drops only *after* quarantining, so the offending value
 sits beside the reason.
 
-**All eight are declared in `migrations/sharepoint_cases/quarantine/`, including
-the five whose schema carries no rule that can fire yet.** This database is
+**All nine are declared in `migrations/sharepoint_cases/quarantine/`, including
+the six whose schema carries no rule that can fire yet.** This database is
 under migration control, so a Writer will not create a missing table
 ([ADR-0025](adr/0025-sql-migrations-own-the-physical-table-shape.md)): an
 undeclared reject table is not a gap in the reject history but a
@@ -92,7 +92,7 @@ undeclared reject table is not a gap in the reject history but a
 every table *below* that step unpublished at silver and gold, the watermark
 unadvanced, and the same window failing the same way on every run after it. A
 quarantine step wired ahead of the rule that will one day use it (as
-`general_answer`, `conversation_message`, `case_detail`, `answer_action` and
+`general_answer`, `conversation_message`, `case_detail`, `manager_check_field`, `answer_action` and
 `answer_capture`'s docstrings describe) only holds if the table it writes to is
 there before the rule is.
 
@@ -242,6 +242,7 @@ lower-cased **bare account** (`a.khan`) — see *Person columns* below.
 | `review_required` | `ReviewRequired` | `bool` | Yes | — | Action Centre reason flag. | `false` | None | Nothing in the application writes it yet. |
 | `on_hold` | `OnHold` | `bool` | Yes | — | Reviewer hold state. | `false` | None | |
 | `placed_on_hold_at` | `PlacedOnHoldAt` | `datetime` | Yes | — | When the hold was placed. | | None | Cleared automatically when leaving `In-progress`. |
+| `manager_check_required` | `ManagerCheckRequired` | `bool` | Yes | — | Whether this Case carries a **Manager Check**: a second check, against `responsible_party_manager_name`, recorded on the same row. | `true` | None | Set when the Case is created. `false` or null both mean it carries none; null also covers a list that does not carry the columns (see *Manager Check columns* below). |
 | `voided_at` | `VoidedAt` | `datetime` | Yes | — | When the Case was voided. | | None | |
 | `void_reason` | `VoidReason` | `str` | Yes | — | Void Reason key from the framework vocabulary. | `duplicate` | None | A key, not display copy. Not constrained here: the vocabulary is the review application's and may widen. |
 | `void_reason_note` | `VoidReasonNote` | `str` | Yes | — | The Reviewer's own words behind an `other` Void Reason. | `The file was destroyed in the flood` | Internal | Free text, and the only thing an `other` void means. Qualifies `void_reason`; nothing groups on it. |
@@ -260,6 +261,28 @@ lower-cased **bare account** (`a.khan`) — see *Person columns* below.
 | `appeals` | `Appeals` | `str` | Yes | — | Appeal records, as unparsed JSON text. | `[]` | Internal | |
 | `amended_outcome` | `AmendedOutcome` | `str` | Yes | — | Case-level Amended Outcome record, as unparsed JSON text. | | Internal | Cleared by a Reopen; the cleared record is kept in the Support Log. |
 | `details` | `Details` | `str` | Yes | — | Case Details values keyed by the Case Type's `detailFields[].key`, as unparsed JSON text. | `{"product":"Current account"}` | Internal | |
+| `manager_check` | `ManagerCheck` | `str` | Yes | — | The **Manager Check** form's answers, a flat `field key -> string` map as unparsed JSON text. | `{"result":"Met"}` | Internal | Null until the Reviewer fills the form. The field keys and values are not fixed, so nothing here constrains them. |
+
+#### Manager Check columns
+
+Each `CaseList` declares whether its list carries `ManagerCheckRequired` and
+`ManagerCheck`, with `has_manager_check` (default `False`).
+
+- **Declared:** both are required like every other stored column. A response
+  lacking either fails the poll, naming it — which is how a misnamed or
+  unprovisioned column is caught.
+- **Not declared:** the list may lack them. They land null, so
+  `manager_check_required` is null rather than `false` and there are no
+  `manager_check_field` rows, with nothing warned. A response that does carry
+  them keeps what it holds.
+
+Onboarding a list that carries Manager Checks means provisioning both columns
+first, then declaring `has_manager_check=True` on its entry. `ManagerCheck`
+must be a **plain-text** multi-line column: rich text wraps the JSON in HTML,
+which aborts the poll as a malformed blob.
+
+Adding the columns to a list does not by itself re-poll its existing items. A
+Case's values arrive the next time the item's `Modified` moves.
 
 #### Person columns
 
@@ -300,11 +323,12 @@ rebuilt from `case_current` on the next publish.
 
 #### JSON blob columns
 
-`answers`, `conversation`, `appeals`, `amended_outcome` and `details` land as
+`answers`, `conversation`, `appeals`, `amended_outcome`, `details` and
+`manager_check` land as
 text and are never parsed *at this layer*: silver keeps each blob exactly as
 the list holds it, which is what makes a malformed one recoverable. Their
-normalised homes are downstream — the Detail Tables for the first four (and
-`details`), and the flattened `amended_*` columns on gold `case_current` for
+normalised homes are downstream — the Detail Tables for all but
+`amended_outcome`, and the flattened `amended_*` columns on gold `case_current` for
 `amended_outcome`. They are deliberately un-indexed and
 never queried on the source side either: the reason-defining data is hoisted onto
 the flag and date columns precisely so nothing has to scan a blob.
@@ -757,8 +781,7 @@ None.
 ## `case_detail` — silver layer (Detail Table)
 
 One row per observation × Case Details field, exploded from `case_version`'s
-`details` JSON map — the smallest Detail Table this feed publishes, and the
-last: with it, every nested structure on the Case row has a normalised home.
+`details` JSON map. `manager_check_field` below shares its shape.
 Reads the settled silver batch, never raw, for the same reason `answer`
 does — see *Why this table reads silver, not raw* above.
 
@@ -846,6 +869,60 @@ None.
   raw blob text regardless.
 - A structural breach — a missing column, a wrong dtype, a null provenance
   column — still aborts the run.
+
+## `manager_check_field` — silver layer (Detail Table)
+
+One row per observation × Manager Check field, exploded from `case_version`'s
+`manager_check` JSON map. It is shaped and handled exactly as `case_detail`
+is, and reads the settled silver batch for the same reason. Unlike `details`,
+the review application writes this blob: a Reviewer fills it on a Case whose
+`manager_check_required` is true. The form's fields are expected to change, so
+no field key or value vocabulary is declared anywhere on this side.
+
+A Case with a null or empty blob yields **no rows**, including one that is
+required and not yet filled. To find required checks, filter `case_current` on
+`manager_check_required`; do not infer them from this table.
+
+### Part A — Table / Feed overview
+
+| Attribute | Value |
+|-----------|-------|
+| **Table / Feed name** | `manager_check_field` |
+| **Subject / Case Type** | `sharepoint_cases` |
+| **Medallion layer** | silver |
+| **Grain** | one row per observation × Manager Check field |
+| **Is this a Case Type?** | No — a Detail Table hanging off `case_version` |
+| **Natural key → `case_id`** | `schema.NATURAL_KEY`, via `DETAIL_ID_VARS` — applied at gold, not here |
+| **Source system** | the settled `case_version` batch just fetched |
+| **Reader** | `DatasetReader` over that batch |
+| **Load strategy** | `AppendOnly(("source_observation_id", "field_key"))` |
+| **Upstream dependencies** | none declared |
+| **Schedule / freshness** | with the poll, alongside the other Detail Tables |
+| **Owner / data steward** | *<team>* |
+| **Source of truth doc** | `pipelines/sharepoint_cases/schema.py` |
+| **Last reviewed** | 2026-12-29 |
+
+### Part B — Field dictionary
+
+The five stamps (`case_type`, `source_item_id`, `source_modified_at`,
+`source_version`, `source_observation_id`) and `pipeline_run_id` are as in
+`case_detail`.
+
+| Field | Source path | Type | Nullable | Value rules | Description | Example | Sensitivity |
+|-------|--------------|------|----------|-------------|-------------|---------|-------------|
+| `field_key` | the `manager_check` map's key | `str` | No | `NonNull` | The form field's key. Any key lands. | `result` | None |
+| `value_text` | the `manager_check` map's value, encoded by `encode_detail_value` | `str` | Yes | — | The value as written; a non-string lands as its JSON encoding. | `Met` | Internal |
+
+### Part C — Row checks
+
+None.
+
+### Part D — Quarantine & data quality
+
+As `case_detail`: no value rule can quarantine a row today; a malformed blob
+(not JSON, or not an object) raises `JsonShapeError` and aborts the run, leaving
+the text in silver `case_version.manager_check`, gold unpublished and the
+watermark unadvanced; an off-contract value is encoded to text.
 
 ## `person` — silver layer
 
@@ -983,6 +1060,7 @@ everything.
 | `conversation_message` | `case_id` × `seq` | the winning observation's Conversation messages |
 | `appeal` | `case_id` × `appeal_id` | the winning observation's Appeals |
 | `case_detail` | `case_id` × `field_key` | the winning observation's Case Details fields |
+| `manager_check_field` | `case_id` × `field_key` | the winning observation's Manager Check fields |
 | `case_counts_current` | brand × `case_type` × `assigned_reviewer_name` × `status` | `case_count` |
 | `case_age_buckets_current` | brand × `case_type` × `assigned_reviewer_name` × `age_bucket` × `status` | `case_count` |
 | `case_age_from_assigned_buckets_current` | brand × `case_type` × `assigned_reviewer_name` × `age_bucket` × `status` | `case_count` |
@@ -1149,6 +1227,17 @@ is therefore a tripwire, the same role it plays below `case_current`'s own
 reduction — kept for the case a future change gets it wrong, not because
 today's data could trip it.
 
+### `manager_check_field`
+
+| Attribute | Value |
+|-----------|-------|
+| **Grain** | `case_id` × `field_key` |
+| **Load strategy** | `Refresh()` |
+| **Source** | silver `manager_check_field`'s accumulated history, semi-joined to `case_current`'s winning `(case_id, source_observation_id)` pairs |
+| **Columns** | every silver `manager_check_field` column, plus `case_id` and `as_of_utc` |
+
+Reduced by the same `to_gold_detail`, per the same rule as `answer` above.
+
 ### `as_of_utc`, on every table
 
 `as_of_utc` is the **candidate SharePoint window end** — the instant this run is
@@ -1185,7 +1274,7 @@ registry — `python -m cli runs --table case_current`
 | **Identity** | a `sha256` over `{namespace: "sharepoint_cases", natural_key: {case_type, source_item_id}}`, stamped by `DeriveKey` |
 | **Load strategy** | `Refresh()` |
 | **Source** | the whole `silver.case_version` history, across every declared list |
-| **Columns** | every silver column **except the five raw JSON blobs**, plus `case_id`, `as_of_utc`, and the six columns flattened out of `amended_outcome` (below) |
+| **Columns** | every silver column **except the six raw JSON blobs**, plus `case_id`, `as_of_utc`, and the six columns flattened out of `amended_outcome` (below) |
 
 **Which version is current.** One stable sort on `case_id`,
 `source_modified_at` (parsed UTC), the parsed source version's major then minor
@@ -1236,7 +1325,7 @@ six columns null. The Current Outcome rule the app itself applies is
 
 Two things to know about what this table holds:
 
-- It republishes every silver column **except the five raw JSON blobs**,
+- It republishes every silver column **except the six raw JSON blobs**,
   which are dropped rather than published beside the tables built from them:
   a consumer reading the same data two ways — an unnormalised text blob
   beside its typed rows — is exactly the duplication the normalisation
@@ -1245,6 +1334,7 @@ Two things to know about what this table holds:
   lives: `answers` in the gold `answer`, `answer_capture`, `answer_action`
   and `general_answer` Detail Tables; `conversation` in
   `conversation_message`; `appeals` in `appeal`; `details` in `case_detail`;
+  `manager_check` in the `manager_check_field` Detail Table;
   `amended_outcome` in the flattened `amended_*` columns on this very table.
   The landed blob text itself remains readable in silver `case_version`,
   the faithful observation history.

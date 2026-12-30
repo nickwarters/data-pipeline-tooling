@@ -303,6 +303,30 @@ def test_the_winning_observation_settles_gold_case_detail_and_drops_the_others(
     }
 
 
+def test_gold_holds_the_winning_observations_manager_check(base_dir):
+    two_polls(
+        base_dir,
+        [item(ManagerCheckRequired=True, ManagerCheck=None)],
+        [
+            later_item(
+                ManagerCheckRequired=True,
+                ManagerCheck=json.dumps({"result": "Met"}),
+            )
+        ],
+    )
+
+    med = medallion(StoreRegistry(base_dir), FEED_NAME)
+    [case] = read_rows(med.gold, "case_current")
+    assert case["manager_check_required"] == 1
+    assert "manager_check" not in case
+    [row] = read_rows(med.gold, "manager_check_field")
+    assert (row["case_id"], row["field_key"], row["value_text"]) == (
+        case["case_id"],
+        "result",
+        "Met",
+    )
+
+
 @pytest.mark.parametrize("cell", [None, "misfiled", "complaints"])
 def test_gold_answer_derives_the_same_case_id_as_the_settled_case_type(base_dir, cell):
     # Mirrors test_silver_settles_the_case_type_to_the_polled_lists_declared_one:
